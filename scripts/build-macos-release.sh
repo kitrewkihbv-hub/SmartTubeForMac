@@ -10,7 +10,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_DIR="${SMARTTUBE_RELEASE_DIR:-$ROOT_DIR/releases}"
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/smarttube-macos-build.XXXXXX")"
-DERIVED_DATA="$WORK_DIR/DerivedData"
+DERIVED_DATA="${SMARTTUBE_DERIVED_DATA:-$WORK_DIR/DerivedData}"
 
 cleanup() {
     rm -rf "$WORK_DIR"

@@ -77,7 +77,7 @@ public struct SavedAccount: Identifiable, Codable, Hashable, Sendable {
 
 /// Keychain-backed storage for multiple signed-in YouTube accounts.
 public enum SavedAccountStore {
-    private static let defaultService = "com.smarttube.auth.vault"
+    public static let defaultService = "com.smarttube.auth.vault"
     private static let accountsKey = "st_saved_accounts_v1"
     private static let activeIdKey = "st_active_account_id_v1"
 

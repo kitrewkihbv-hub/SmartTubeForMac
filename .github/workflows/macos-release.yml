@@ -28,14 +28,17 @@ jobs:
           xcodebuild -version
           swift --version
 
-      - name: Cache SwiftPM packages
+      - name: Cache SwiftPM & Firebase build artifacts
         uses: actions/cache@v4
         with:
           path: |
             ~/Library/Caches/org.swift.swiftpm
-          key: macos-spm-${{ runner.os }}-${{ hashFiles('**/Package.resolved', 'SmartTubeIOS/Package.swift') }}
+            ~/SmartTubeDerivedData/SourcePackages
+          key: macos-spm-v2-${{ runner.os }}-${{ hashFiles('**/Package.resolved', 'SmartTubeIOS/Package.swift') }}
 
       - name: Build SmartTube-macOS.app.zip and SmartTube-macOS.dmg
+        env:
+          SMARTTUBE_DERIVED_DATA: ${{ runner.temp }}/DerivedData
         run: ./scripts/build-macos-release.sh
 
       - name: Upload workflow artifacts
