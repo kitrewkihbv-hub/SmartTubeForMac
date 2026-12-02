@@ -414,7 +414,7 @@ struct MacTopSearchBarView: View {
             HStack(spacing: 8) {
                 ForEach(MorpheColorPreset.presets.prefix(6)) { preset in
                     Button {
-                        store.settings.useCustomAccentHex = true
+                        store.settings.useCustomAccentColor = true
                         store.settings.customAccentHex = preset.hex
                     } label: {
                         Circle()
@@ -432,8 +432,10 @@ struct MacTopSearchBarView: View {
                     selection: Binding(
                         get: { Color(hex: store.settings.customAccentHex) ?? .red },
                         set: { c in
-                            store.settings.useCustomAccentHex = true
-                            store.settings.customAccentHex = c.toHexString()
+                            store.settings.useCustomAccentColor = true
+                            if let hex = c.toHexString() {
+                                store.settings.customAccentHex = hex
+                            }
                         }
                     ),
                     supportsOpacity: false

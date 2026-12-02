@@ -473,7 +473,7 @@ public struct VideoCardView: View {
                 }
                 .overlay(alignment: .topTrailing) {
                     #if os(macOS)
-                    if isHoveringCard && store.settings.showHoverQuickActions {
+                    if isHoveringCard && store.settings.showQuickActionsOnHover {
                         macHoverQuickActionsOverlay
                     } else if WatchLaterMembershipStore.shared.contains(video.id) {
                         watchLaterSavedBadge
@@ -485,7 +485,7 @@ public struct VideoCardView: View {
 
             HStack(alignment: .top, spacing: 10) {
                 #if os(macOS)
-                if !store.settings.hideChannelAvatarsInFeed && !video.channelTitle.isEmpty {
+                if !store.settings.hideChannelAvatarInFeed && !video.channelTitle.isEmpty {
                     Circle()
                         .fill(store.settings.resolvedAccentColor.opacity(0.18))
                         .frame(width: 30, height: 30)
@@ -529,7 +529,7 @@ public struct VideoCardView: View {
             .padding(.horizontal, 2)
         }
         #if os(macOS)
-        .scaleEffect(isHoveringCard ? 1.012 : 1.0)
+        .scaleEffect(isHoveringCard && store.settings.cardHoverEffectsEnabled ? 1.012 : 1.0)
         .animation(.easeOut(duration: 0.14), value: isHoveringCard)
         .onHover { isHoveringCard = $0 }
         #endif

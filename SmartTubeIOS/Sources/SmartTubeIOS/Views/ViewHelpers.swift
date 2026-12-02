@@ -37,8 +37,8 @@ let videoGridRowSpacing: CGFloat = 40
 let videoGridRowSpacing: CGFloat = 18
 
 func videoGridColumns(_ settings: AppSettings, landscape: Bool) -> [GridItem] {
-    let spacing = settings.resolvedGridSpacing
-    if settings.macGridColumns > 0 {
+    let spacing = settings.gridSpacing
+    if !settings.macAutoGridColumns && settings.macGridColumns > 0 {
         return Array(repeating: GridItem(.flexible(), spacing: spacing), count: settings.macGridColumns)
     }
     let minWidth: CGFloat

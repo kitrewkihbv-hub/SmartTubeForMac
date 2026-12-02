@@ -102,7 +102,10 @@ public struct AccountSwitcherPopoverView: View {
                         auth.switchToAccount(account)
                     } label: {
                         HStack(spacing: 12) {
-                            accountAvatar(urlString: account.avatarURLString, name: account.displayName)
+                            accountAvatar(
+                                urlString: account.resolvedAvatarURL?.absoluteString,
+                                name: account.displayName
+                            )
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack(spacing: 6) {
                                     Text(account.displayName)
@@ -118,15 +121,15 @@ public struct AccountSwitcherPopoverView: View {
                                             .background(store.settings.resolvedAccentColor, in: Capsule())
                                     }
                                 }
-                                if let email = account.email, !email.isEmpty {
-                                    Text(email)
+                                if account.primaryName != account.displayName && !account.primaryName.isEmpty {
+                                    Text(account.primaryName)
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)
                                 } else if let ch = account.channels.first(
                                     where: { $0.pageId == account.activePageId }
                                 ) {
-                                    Text(ch.name)
+                                    Text(ch.handle ?? ch.name)
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)

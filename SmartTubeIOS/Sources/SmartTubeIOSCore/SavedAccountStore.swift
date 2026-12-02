@@ -50,6 +50,14 @@ public struct SavedAccount: Identifiable, Codable, Hashable, Sendable {
         self.lastUsedAt = lastUsedAt
     }
 
+    public var displayName: String {
+        activeName.isEmpty ? primaryName : activeName
+    }
+
+    public var resolvedAvatarURL: URL? {
+        activeAvatarURL ?? primaryAvatarURL
+    }
+
     /// Computes a deterministic identifier for an account so repeated token refreshes
     /// update the same entry rather than creating duplicates.
     public static func makeIdentifier(gaiaId: String?, primaryName: String?, refreshToken: String) -> String {

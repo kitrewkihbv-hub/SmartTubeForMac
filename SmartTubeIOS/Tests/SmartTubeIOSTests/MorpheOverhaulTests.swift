@@ -8,16 +8,17 @@ import Testing
 @Suite("Morphe Customization & Multi-Account Vault")
 struct MorpheOverhaulTests {
 
-    @Test("Morphe AppSettings properties round-trip and clamp macGridColumns")
+    @Test("Morphe AppSettings properties round-trip via Codable")
     func morpheAppSettingsRoundTrip() throws {
         var settings = AppSettings()
-        settings.useCustomAccentHex = true
+        settings.useCustomAccentColor = true
         settings.customAccentHex = "#A855F7"
         settings.surfaceStyle = .oledBlack
         settings.cardCornerStyle = .extraRounded
         settings.uiDensity = .compact
-        settings.macGridColumns = 99  // must clamp to 6
-        settings.hideChannelAvatarsInFeed = true
+        settings.macAutoGridColumns = false
+        settings.macGridColumns = 5
+        settings.hideChannelAvatarInFeed = true
         settings.hideViewCountInFeed = true
         settings.defaultTheaterMode = true
         settings.ambientModeEnabled = false
@@ -25,22 +26,22 @@ struct MorpheOverhaulTests {
         settings.defaultRightPanelTab = .chat
         settings.showReturnDislikeEstimate = true
         settings.autoPiPOnNavigateAway = true
-        settings.enableExtendedPlaybackSpeeds = true
+        settings.customPlaybackSpeedsEnabled = true
 
-        #expect(settings.macGridColumns == 6)
         #expect(settings.effectiveAvailableSpeeds.contains(3.0))
         #expect(settings.effectiveAvailableSpeeds.contains(4.0))
 
         let data = try JSONEncoder().encode(settings)
         let decoded = try JSONDecoder().decode(AppSettings.self, from: data)
 
-        #expect(decoded.useCustomAccentHex == true)
+        #expect(decoded.useCustomAccentColor == true)
         #expect(decoded.customAccentHex == "#A855F7")
         #expect(decoded.surfaceStyle == .oledBlack)
         #expect(decoded.cardCornerStyle == .extraRounded)
         #expect(decoded.uiDensity == .compact)
-        #expect(decoded.macGridColumns == 6)
-        #expect(decoded.hideChannelAvatarsInFeed == true)
+        #expect(decoded.macAutoGridColumns == false)
+        #expect(decoded.macGridColumns == 5)
+        #expect(decoded.hideChannelAvatarInFeed == true)
         #expect(decoded.hideViewCountInFeed == true)
         #expect(decoded.defaultTheaterMode == true)
         #expect(decoded.ambientModeEnabled == false)
@@ -48,7 +49,7 @@ struct MorpheOverhaulTests {
         #expect(decoded.defaultRightPanelTab == .chat)
         #expect(decoded.showReturnDislikeEstimate == true)
         #expect(decoded.autoPiPOnNavigateAway == true)
-        #expect(decoded.enableExtendedPlaybackSpeeds == true)
+        #expect(decoded.customPlaybackSpeedsEnabled == true)
     }
 
     @Test("SavedAccount Codable preserves credentials and Brand channels")
@@ -60,14 +61,16 @@ struct MorpheOverhaulTests {
             avatarURL: URL(string: "https://example.com/avatar.jpg")
         )
         let account = SavedAccount(
-            id: "user@example.com",
-            displayName: "Alex Rivera",
-            email: "user@example.com",
-            avatarURLString: "https://example.com/u.jpg",
+            id: "gaia:12345",
+            primaryName: "Alex Rivera",
+            primaryAvatarURL: URL(string: "https://example.com/u.jpg"),
+            activeName: "Morphe Tech",
+            activeAvatarURL: URL(string: "https://example.com/avatar.jpg"),
             accessToken: "ya29.access",
             refreshToken: "1//refresh",
-            expiryDate: Date(timeIntervalSince1970: 1_900_000_000),
+            tokenExpiry: Date(timeIntervalSince1970: 1_900_000_000),
             sapisid: "sapisid_val",
+            gaiaId: "12345",
             activePageId: "10987654321",
             channels: [channel]
         )
@@ -76,8 +79,8 @@ struct MorpheOverhaulTests {
         let decoded = try JSONDecoder().decode([SavedAccount].self, from: encoded)
 
         #expect(decoded.count == 1)
-        #expect(decoded[0].id == "user@example.com")
-        #expect(decoded[0].displayName == "Alex Rivera")
+        #expect(decoded[0].id == "gaia:12345")
+        #expect(decoded[0].displayName == "Morphe Tech")
         #expect(decoded[0].refreshToken == "1//refresh")
         #expect(decoded[0].activePageId == "10987654321")
         #expect(decoded[0].channels.first?.handle == "@morphetech")

@@ -248,10 +248,12 @@ extension MacSettingsPaneContent {
 
     func surfacePreviewColor(_ style: AppSettings.SurfaceStyle) -> Color {
         switch style {
-        case .adaptive: return Color(red: 0.14, green: 0.14, blue: 0.16)
+        case .defaultSurface: return Color(red: 0.14, green: 0.14, blue: 0.16)
         case .oledBlack: return .black
-        case .midnightSlate: return Color(red: 0.05, green: 0.07, blue: 0.11)
+        case .midnightBlue: return Color(red: 0.05, green: 0.07, blue: 0.13)
         case .warmCharcoal: return Color(red: 0.09, green: 0.08, blue: 0.07)
+        case .amethystDark: return Color(red: 0.08, green: 0.05, blue: 0.14)
+        case .crimsonObsidian: return Color(red: 0.10, green: 0.04, blue: 0.05)
         }
     }
 

@@ -118,7 +118,7 @@ with open(p, "w") as f:
 PY
 
     HOST_DERIVED="$WORK_DIR/HostDerivedData"
-    (
+    if ! (
         cd "$HOST_PKG"
         xcodebuild build \
             -scheme SmartTube \
@@ -126,8 +126,21 @@ PY
             -destination "generic/platform=macOS" \
             -derivedDataPath "$HOST_DERIVED" \
             CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO
-    )
+            CODE_SIGNING_REQUIRED=NO \
+            > "$WORK_DIR/xcodebuild-host.log" 2>&1
+    ); then
+        echo "==> Primary workspace log errors (if any):"
+        grep -E "error:" "$WORK_DIR/xcodebuild-workspace.log" | head -30 || true
+        echo "==> Host macOS build log errors:"
+        grep -E "error:" "$WORK_DIR/xcodebuild-host.log" | head -40 || true
+        if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
+            grep -E "error:" "$WORK_DIR/xcodebuild-host.log" | head -20 | while IFS= read -r line; do
+                echo "::error::$line"
+            done
+        fi
+        tail -80 "$WORK_DIR/xcodebuild-host.log"
+        exit 65
+    fi
 
     PRODUCTS_DIR="$HOST_DERIVED/Build/Products/Release"
     BIN_PATH="$PRODUCTS_DIR/SmartTube"

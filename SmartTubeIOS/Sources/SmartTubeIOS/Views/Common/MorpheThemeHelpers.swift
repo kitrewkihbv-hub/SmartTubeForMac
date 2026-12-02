@@ -14,6 +14,10 @@ public struct MorpheColorPreset: Identifiable, Sendable {
     public let name: String
     public let hex: String
 
+    public var color: Color {
+        Color(hex: hex) ?? .red
+    }
+
     public static let presets: [MorpheColorPreset] = [
         MorpheColorPreset(id: "yt-crimson", name: "YouTube Crimson", hex: "#FF0033"),
         MorpheColorPreset(id: "morphe-violet", name: "Morphe Violet", hex: "#8B5CF6"),
@@ -27,11 +31,17 @@ public struct MorpheColorPreset: Identifiable, Sendable {
 }
 
 extension Color {
-    /// Creates a SwiftUI `Color` from a `#RRGGBB` or `RRGGBB` hex string.
+    /// Creates a SwiftUI `Color` from a `#RRGGBB`, `RRGGBB`, or `#RGB` hex string.
     public init?(hex: String) {
-        let trimmed = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+        let raw = hex.trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "#", with: "")
-        guard trimmed.count == 6, let rgb = UInt64(trimmed, radix: 16) else {
+        let normalized: String
+        if raw.count == 3 {
+            normalized = raw.map { "\($0)\($0)" }.joined()
+        } else {
+            normalized = raw
+        }
+        guard normalized.count == 6, let rgb = UInt64(normalized, radix: 16) else {
             return nil
         }
         let r = Double((rgb >> 16) & 0xFF) / 255.0
@@ -136,4 +146,20 @@ extension AppSettings {
     public var resolvedCornerRadius: CGFloat {
         CGFloat(cardCornerStyle.radius)
     }
+}
+
+extension AppSettings.SurfaceStyle {
+    public var displayName: String { rawValue }
+}
+
+extension AppSettings.CardCornerStyle {
+    public var displayName: String { rawValue }
+}
+
+extension AppSettings.UIDensity {
+    public var displayName: String { rawValue }
+}
+
+extension AppSettings.WatchRightPanelTab {
+    public var displayName: String { rawValue }
 }

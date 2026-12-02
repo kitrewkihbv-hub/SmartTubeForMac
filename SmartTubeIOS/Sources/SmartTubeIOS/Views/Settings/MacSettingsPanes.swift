@@ -86,7 +86,7 @@ struct MacSettingsPaneContent: View {
                             : Color.primary.opacity(0.05)
                         Button {
                             store.settings.surfaceStyle = style
-                            if style != .adaptive && store.settings.themeName == .light {
+                            if style != .defaultSurface && store.settings.themeName == .light {
                                 store.settings.themeName = .dark
                             }
                         } label: {
@@ -119,15 +119,15 @@ struct MacSettingsPaneContent: View {
             }
 
             settingsCard("Morphe Accent Color & Custom Hex Studio") {
-                Toggle("Use Custom Morphe Hex / RGB Color", isOn: $store.settings.useCustomAccentHex)
+                Toggle("Use Custom Morphe Hex / RGB Color", isOn: $store.settings.useCustomAccentColor)
 
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 10) {
                         ForEach(MorpheColorPreset.presets) { preset in
-                            let isChosen = store.settings.useCustomAccentHex
+                            let isChosen = store.settings.useCustomAccentColor
                                 && store.settings.customAccentHex.caseInsensitiveCompare(preset.hex) == .orderedSame
                             Button {
-                                store.settings.useCustomAccentHex = true
+                                store.settings.useCustomAccentColor = true
                                 store.settings.customAccentHex = preset.hex
                                 hexDraft = preset.hex
                             } label: {
@@ -154,16 +154,17 @@ struct MacSettingsPaneContent: View {
                     }
                 }
 
-                if store.settings.useCustomAccentHex {
+                if store.settings.useCustomAccentColor {
                     HStack(spacing: 14) {
                         ColorPicker(
                             "Custom Color",
                             selection: Binding(
                                 get: { Color(hex: store.settings.customAccentHex) ?? .red },
                                 set: { newColor in
-                                    let hex = newColor.toHexString()
-                                    store.settings.customAccentHex = hex
-                                    hexDraft = hex
+                                    if let hex = newColor.toHexString() {
+                                        store.settings.customAccentHex = hex
+                                        hexDraft = hex
+                                    }
                                 }
                             ),
                             supportsOpacity: false
@@ -199,14 +200,18 @@ struct MacSettingsPaneContent: View {
             }
 
             settingsCard("Layout Density, Corners & Grid") {
-                LabeledContent("Desktop Video Grid Columns") {
-                    Picker("Grid Columns", selection: $store.settings.macGridColumns) {
-                        ForEach(AppSettings.availableMacGridColumnCounts, id: \.self) { count in
-                            Text(count == 0 ? "Auto (Responsive)" : "\(count) Columns").tag(count)
+                Toggle("Auto-Fit Responsive Desktop Grid Columns", isOn: $store.settings.macAutoGridColumns)
+                if !store.settings.macAutoGridColumns {
+                    LabeledContent("Fixed Desktop Video Grid Columns") {
+                        Picker("Grid Columns", selection: $store.settings.macGridColumns) {
+                            ForEach(AppSettings.availableMacGridColumnCounts, id: \.self) { count in
+                                Text("\(count) Columns").tag(count)
+                            }
                         }
+                        .frame(width: 190)
                     }
-                    .frame(width: 190)
                 }
+                Toggle("Smooth Card Hover Elevation", isOn: $store.settings.cardHoverEffectsEnabled)
                 LabeledContent("Card Corner Style") {
                     Picker("Card Corner Style", selection: $store.settings.cardCornerStyle) {
                         ForEach(AppSettings.CardCornerStyle.allCases, id: \.self) { style in
@@ -262,12 +267,13 @@ struct MacSettingsPaneContent: View {
             settingsCard("Card Metadata De-Clutter & Quick Actions") {
                 Toggle(
                     "Show Hover Quick Actions (Queue / PiP) on Cards",
-                    isOn: $store.settings.showHoverQuickActions
+                    isOn: $store.settings.showQuickActionsOnHover
                 )
-                Toggle("Hide Channel Avatars on Video Cards", isOn: $store.settings.hideChannelAvatarsInFeed)
+                Toggle("Hide Channel Avatars on Video Cards", isOn: $store.settings.hideChannelAvatarInFeed)
                 Toggle("Hide View Counts on Video Cards", isOn: $store.settings.hideViewCountInFeed)
                 Toggle("Hide Publish Dates on Video Cards", isOn: $store.settings.hidePublishDateInFeed)
                 Toggle("Hide Duration Badges on Thumbnails", isOn: $store.settings.hideDurationBadge)
+                Toggle("Show Watch Progress Bar on Cards", isOn: $store.settings.showWatchProgressOnCards)
                 Toggle("Zen Focus Mode (Hide Watch Distractions)", isOn: $store.settings.zenModeEnabled)
             }
 
@@ -346,7 +352,7 @@ struct MacSettingsPaneContent: View {
                     }
                     .frame(width: 160)
                 }
-                Toggle("Enable Extended Morphe Speeds (up to 4.0×)", isOn: $store.settings.enableExtendedPlaybackSpeeds)
+                Toggle("Enable Extended Morphe Speeds (up to 4.0×)", isOn: $store.settings.customPlaybackSpeedsEnabled)
                 LabeledContent("Preferred Quality") {
                     Picker("Default Quality", selection: $store.settings.preferredQuality) {
                         ForEach(AppSettings.VideoQuality.allCases, id: \.self) { q in
