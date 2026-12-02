@@ -281,7 +281,7 @@ struct MacWatchView: View {
                         }
                     )
                     .id(tosVM.videoId)
-                    if !tosVM.isReady && tosVM.embedError == nil {
+                    if !tosVM.isReady && tosVM.playerError == nil {
                         ProgressView()
                             .controlSize(.large)
                             .tint(.white)
@@ -320,8 +320,8 @@ struct MacWatchView: View {
                     .strokeBorder(.white.opacity(cornerRadius > 0 ? 0.10 : 0), lineWidth: 1)
             )
             .shadow(color: .black.opacity(0.28), radius: 18, y: 8)
-            .onChange(of: coordinator.tosVM?.embedError != nil) { _, hasEmbedError in
-                if hasEmbedError {
+            .onChange(of: coordinator.tosVM?.playerError) { _, error in
+                if let error, error.isFatal {
                     coordinator.fallbackToStandardEngineIfNeeded()
                 }
             }
