@@ -58,25 +58,28 @@ struct MacMiniPlayerView: View {
         VStack(spacing: 4) {
             // Dedicated top drag grip bar — always reachable above WKWebView so you can
             // freely drag the Mini-Player anywhere in the window (double-click to snap back).
-            HStack(spacing: 6) {
+            ZStack {
                 Capsule()
                     .fill(Color.primary.opacity(isHovered || isDragging ? 0.38 : 0.20))
                     .frame(width: 38, height: 4)
 
                 if isHovered && isCustomPositioned {
-                    Button {
-                        onResetPosition?()
-                    } label: {
-                        Text("Reset")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(.secondary)
+                    HStack {
+                        Spacer()
+                        Button {
+                            onResetPosition?()
+                        } label: {
+                            Text("Reset")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Snap Mini-Player back to bottom-right corner")
                     }
-                    .buttonStyle(.plain)
-                    .help("Snap Mini-Player back to bottom-right corner")
+                    .padding(.trailing, 6)
                 }
             }
-            .frame(maxWidth: .infinity)
-            .frame(height: 12)
+            .frame(width: 352, height: 12)
             .contentShape(Rectangle())
             .gesture(cardDragGesture)
             .onTapGesture(count: 2) {
@@ -132,28 +135,17 @@ struct MacMiniPlayerView: View {
                             Button {
                                 coordinator.togglePiP()
                             } label: {
-                                Image(systemName: coordinator.isAnyPiPActive ? "pip.exit" : "pip.enter")
+                                Image(systemName: coordinator.isPiPActive ? "pip.exit" : "pip.enter")
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(.white)
                                     .padding(7)
                                     .background(.ultraThinMaterial, in: Circle())
                             }
                             .buttonStyle(.plain)
-                            .contextMenu {
-                                Button("Open macOS Native System PiP") {
-                                    coordinator.togglePiP(preferredMode: .systemPiP)
-                                }
-                                Button("Open SmartTube App PiP Window") {
-                                    coordinator.togglePiP(preferredMode: .appFloatingWindow)
-                                }
-                            }
-                            .help("Picture-in-Picture (\(store.settings.macPiPMode.rawValue)) — Right-click for mode")
+                            .help("Pop Out Floating PiP Window")
                         }
 
-                        Spacer()
-                            .frame(maxWidth: .infinity, maxHeight: 32)
-                            .contentShape(Rectangle())
-                            .gesture(cardDragGesture)
+                        Spacer(minLength: 8)
 
                         Button {
                             coordinator.stopAndClose()
@@ -168,7 +160,7 @@ struct MacMiniPlayerView: View {
                         .help("Close Mini-Player")
                     }
                     .padding(10)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .frame(width: 352, height: 198, alignment: .top)
                     .background(
                         LinearGradient(
                             colors: [.black.opacity(0.65), .clear],
@@ -252,6 +244,8 @@ struct MacMiniPlayerView: View {
         .padding(.horizontal, 7)
         .padding(.top, 4)
         .padding(.bottom, 7)
+        .frame(width: 366)
+        .fixedSize()
         .background(
             RoundedRectangle(cornerRadius: outerCardRadius, style: .continuous)
                 .fill(dockCardColor)

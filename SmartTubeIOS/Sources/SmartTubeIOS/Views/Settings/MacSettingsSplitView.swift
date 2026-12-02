@@ -44,7 +44,7 @@ enum MacSettingsCategory: String, CaseIterable, Identifiable {
         case .sponsorBlock: return "Auto-skip sponsor, intro & filler segments"
         case .deArrow: return "Community titles & un-clickbait thumbnails"
         case .privacyAndSync: return "Watch history, iCloud sync & PIN lock"
-        case .backupAndReset: return "Import/export Morphe JSON config"
+        case .backupAndReset: return "Export & import settings JSON"
         case .about: return "Keyboard shortcuts, diagnostics & version"
         }
     }
@@ -197,9 +197,9 @@ struct MacSettingsSplitView: View {
             category: .privacyAndSync
         ),
         SearchableSettingItem(
-            id: "backup.json", title: "Export / Import Morphe Settings JSON & Reset",
-            description: "Save your entire Morphe theme & tweak configuration to a JSON file or restore defaults.",
-            keywords: ["export", "import", "json", "backup", "restore", "reset", "profile"],
+            id: "backup.json", title: "Export / Import Settings (.json) & Reset",
+            description: "Save your entire theme & settings configuration to a JSON file or restore defaults.",
+            keywords: ["export", "import", "json", "backup", "restore", "reset", "profile", "settings"],
             category: .backupAndReset
         ),
     ]

@@ -166,31 +166,23 @@ struct MacTopSearchBarView: View {
                         coordinator.togglePiP()
                     } label: {
                         HStack(spacing: 4) {
-                            Image(systemName: coordinator.isAnyPiPActive ? "pip.exit" : "pip.enter")
+                            Image(systemName: coordinator.isPiPActive ? "pip.exit" : "pip.enter")
                                 .font(.system(size: 12, weight: .semibold))
-                            Text(store.settings.macPiPMode == .systemPiP ? "macOS PiP" : "App PiP")
-                                .font(.caption2.weight(.semibold))
+                            Text("PiP")
+                                .font(.caption.weight(.semibold))
                         }
-                        .foregroundStyle(coordinator.isAnyPiPActive ? .white : .primary)
-                        .padding(.horizontal, 9)
+                        .foregroundStyle(coordinator.isPiPActive ? .white : .primary)
+                        .padding(.horizontal, 10)
                         .padding(.vertical, 6)
                         .background(
-                            coordinator.isAnyPiPActive
+                            coordinator.isPiPActive
                                 ? store.settings.resolvedAccentColor
                                 : Color.primary.opacity(0.07),
                             in: Capsule()
                         )
                     }
                     .buttonStyle(.plain)
-                    .contextMenu {
-                        Button("Open macOS Native System PiP") {
-                            coordinator.togglePiP(preferredMode: .systemPiP)
-                        }
-                        Button("Open SmartTube App PiP Window") {
-                            coordinator.togglePiP(preferredMode: .appFloatingWindow)
-                        }
-                    }
-                    .help("Picture-in-Picture (\(store.settings.macPiPMode.rawValue)) — Right-click to pick mode")
+                    .help("Pop Out Movable & Resizable Picture-in-Picture Window")
                 }
             }
         } else {

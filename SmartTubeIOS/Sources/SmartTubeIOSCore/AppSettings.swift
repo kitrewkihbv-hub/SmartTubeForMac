@@ -481,7 +481,7 @@ public struct AppSettings: Codable {
         autoPiPOnNavigateAway = false
         zenModeEnabled = false
         macExternalPlayer = .builtIn
-        macPiPMode = .systemPiP
+        macPiPMode = .appFloatingWindow
         miniPlayerOffsetX = 0
         miniPlayerOffsetY = 0
         settingsVersion = 1

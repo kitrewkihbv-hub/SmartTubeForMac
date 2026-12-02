@@ -566,23 +566,10 @@ struct MacSettingsPaneContent: View {
             }
 
             settingsCard("Picture-in-Picture (PiP) & Movable Mini-Player") {
-                Toggle("Enable Picture-in-Picture (PiP)", isOn: $store.settings.pipEnabled)
-
-                settingsRow("Picture-in-Picture Style") {
-                    Picker("PiP Style", selection: $store.settings.macPiPMode) {
-                        ForEach(AppSettings.MacPiPMode.allCases, id: \.self) { mode in
-                            Text(mode.rawValue).tag(mode)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .fixedSize()
-                    .disabled(!store.settings.pipEnabled)
-                }
+                Toggle("Enable Floating Picture-in-Picture (PiP) Window", isOn: $store.settings.pipEnabled)
 
                 Text(
-                    store.settings.macPiPMode == .systemPiP
-                        ? "Uses Apple's built-in macOS local System PiP (PIP.framework): snaps to screen corners and floats across full-screen Spaces natively. Tip: you can also right-click any PiP button to switch modes on the fly."
-                        : "Uses SmartTube's custom App Floating PiP window: freely resizable anywhere on screen with Prev / Skip / Next / Restore hover controls."
+                    "Opens SmartTube's floating Always-on-Top PiP window: grab the top bar to move it anywhere across displays, drag any edge or the bottom-right corner to resize freely, or click S / M / L for quick sizes."
                 )
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -612,7 +599,7 @@ struct MacSettingsPaneContent: View {
                         .disabled(!moved)
                     }
                 }
-                Text("Grab the Mini-Player's top handle bar or bottom strip to drag it anywhere inside the window. Double-click the top handle to snap it back.")
+                Text("Grab the Mini-Player's top handle bar or bottom strip to drag the compact card anywhere inside the window. Double-click the top handle to snap it back.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

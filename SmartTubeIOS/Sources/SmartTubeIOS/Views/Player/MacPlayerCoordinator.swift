@@ -537,12 +537,10 @@ public final class MacPlayerCoordinator {
         avSystemPiPController = controller
     }
 
-    /// Toggles Picture-in-Picture using either the user's configured `macPiPMode`
-    /// (`macOS Native PiP` vs `SmartTube App PiP`) or an explicit override.
+    /// Toggles SmartTube's movable & resizable floating App Picture-in-Picture window.
     public func togglePiP(preferredMode: AppSettings.MacPiPMode? = nil) {
         guard currentVideo != nil else { return }
 
-        // If SmartTube App PiP is currently open, close it first.
         if isPiPActive {
             closePiPWindowOnly()
             DispatchQueue.main.async { [weak self] in
@@ -551,7 +549,6 @@ public final class MacPlayerCoordinator {
             return
         }
 
-        // If Apple's macOS Native System PiP is currently open, exit it cleanly.
         if isSystemPiPActive {
             if isUsingTOSPlayer {
                 tosVM?.toggleMacNativePiP()
@@ -562,25 +559,7 @@ public final class MacPlayerCoordinator {
             return
         }
 
-        let targetMode = preferredMode ?? lastSettings.macPiPMode
-        switch targetMode {
-        case .systemPiP:
-            if isFullWindowCinema {
-                exitTrueFullscreen()
-            }
-            if isUsingTOSPlayer, let tosVM {
-                tosVM.toggleMacNativePiP()
-            } else if let avPiP = avSystemPiPController,
-                AVPictureInPictureController.isPictureInPictureSupported()
-            {
-                avPiP.startPictureInPicture()
-            } else {
-                openAppFloatingPiPWindow()
-            }
-
-        case .appFloatingWindow:
-            openAppFloatingPiPWindow()
-        }
+        openAppFloatingPiPWindow()
     }
 
     private func openAppFloatingPiPWindow() {

@@ -135,10 +135,10 @@ extension MacSettingsPaneContent {
 
     var backupAndResetPane: some View {
         VStack(alignment: .leading, spacing: 16) {
-            settingsCard("Morphe JSON Configuration Export / Import") {
+            settingsCard("Settings Export / Import") {
                 Text(
-                    "Export your entire Morphe theme, hex color, feed de-clutter, and "
-                        + "SponsorBlock configuration to a portable JSON file, or import an existing setup."
+                    "Export your entire theme, custom colors, feed layout, player, and "
+                        + "SponsorBlock settings to a portable JSON file, or import an existing setup."
                 )
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -146,7 +146,7 @@ extension MacSettingsPaneContent {
                     Button {
                         exportSettingsJSON()
                     } label: {
-                        Label("Export Morphe Config (.json)", systemImage: "square.and.arrow.up")
+                        Label("Export Settings (.json)", systemImage: "square.and.arrow.up")
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(store.settings.resolvedAccentColor)
@@ -154,7 +154,7 @@ extension MacSettingsPaneContent {
                     Button {
                         importSettingsJSON()
                     } label: {
-                        Label("Import Morphe Config (.json)", systemImage: "square.and.arrow.down")
+                        Label("Import Settings (.json)", systemImage: "square.and.arrow.down")
                     }
                     .buttonStyle(.bordered)
                 }
@@ -279,7 +279,7 @@ extension MacSettingsPaneContent {
     func exportSettingsJSON() {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.json]
-        panel.nameFieldStringValue = "SmartTube-Morphe-Settings.json"
+        panel.nameFieldStringValue = "SmartTube-Settings.json"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
