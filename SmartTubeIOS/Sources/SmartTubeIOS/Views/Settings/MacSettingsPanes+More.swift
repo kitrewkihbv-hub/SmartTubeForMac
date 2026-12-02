@@ -42,7 +42,7 @@ extension MacSettingsPaneContent {
                         }
                     }
                     Divider()
-                    LabeledContent("Minimum Segment Length") {
+                    settingsRow("Minimum Segment Length") {
                         Picker("Min. Segment Length", selection: $store.settings.sponsorBlockMinSegmentDuration) {
                             Text("Off").tag(0.0)
                             Text("1s").tag(1.0)
@@ -94,14 +94,13 @@ extension MacSettingsPaneContent {
         @Bindable var store = store
         return VStack(alignment: .leading, spacing: 16) {
             settingsCard("Watch History & iCloud Sync") {
-                LabeledContent("Watch History Recording") {
+                settingsRow("Watch History Recording") {
                     Picker("Watch History", selection: $store.settings.historyState) {
                         Text("Enabled").tag(AppSettings.HistoryState.enabled)
                         Text("Paused").tag(AppSettings.HistoryState.disabled)
                     }
                     .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .frame(width: 180)
+                    .fixedSize()
                 }
                 Toggle("Sync Subscriptions, Queue & History via iCloud", isOn: $store.settings.iCloudSyncEnabled)
                     .accessibilityIdentifier("settings.iCloudSyncToggle")
@@ -190,7 +189,11 @@ extension MacSettingsPaneContent {
             }
 
             settingsCard("SmartTube for macOS") {
-                LabeledContent("Version", value: "\(v) (\(b))")
+                settingsRow("Version") {
+                    Text("\(v) (\(b))")
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
                 Toggle("Disable Crash & Diagnostics Reporting", isOn: $store.settings.disableAnalytics)
                     .accessibilityIdentifier("settings.disableAnalyticsToggle")
                 HStack(spacing: 12) {
@@ -231,6 +234,22 @@ extension MacSettingsPaneContent {
             RoundedRectangle(cornerRadius: 12)
                 .strokeBorder(Color.primary.opacity(0.07), lineWidth: 1)
         )
+    }
+
+    func settingsRow<Control: View>(
+        _ label: String,
+        @ViewBuilder control: () -> Control
+    ) -> some View {
+        HStack(alignment: .center, spacing: 16) {
+            Text(label)
+                .font(.subheadline)
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 20)
+            control()
+                .labelsHidden()
+        }
+        .frame(maxWidth: .infinity)
     }
 
     func shortcutRow(_ keys: String, _ desc: String) -> some View {

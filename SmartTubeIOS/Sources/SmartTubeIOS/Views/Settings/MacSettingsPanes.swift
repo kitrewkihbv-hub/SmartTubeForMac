@@ -64,15 +64,14 @@ struct MacSettingsPaneContent: View {
         @Bindable var store = store
         return VStack(alignment: .leading, spacing: 16) {
             settingsCard("Color Mode & Surface Theme") {
-                LabeledContent("Color Mode") {
+                settingsRow("Color Mode") {
                     Picker("Color Mode", selection: $store.settings.themeName) {
                         ForEach(AppSettings.ThemeName.allCases, id: \.self) { t in
                             Text(t.rawValue).tag(t)
                         }
                     }
                     .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .frame(width: 240)
+                    .fixedSize()
                     .accessibilityIdentifier("settings.themeRow")
                 }
 
@@ -189,7 +188,7 @@ struct MacSettingsPaneContent: View {
                         }
                     }
                 } else {
-                    LabeledContent("Standard Accent Preset") {
+                    settingsRow("Standard Accent Preset") {
                         Picker("Accent Color", selection: $store.settings.accentColor) {
                             ForEach(AppSettings.AccentColorChoice.allCases, id: \.self) { choice in
                                 Text(choice.displayName).tag(choice)
@@ -204,7 +203,7 @@ struct MacSettingsPaneContent: View {
             settingsCard("Layout Density, Corners & Grid") {
                 Toggle("Auto-Fit Responsive Desktop Grid Columns", isOn: $store.settings.macAutoGridColumns)
                 if !store.settings.macAutoGridColumns {
-                    LabeledContent("Fixed Desktop Video Grid Columns") {
+                    settingsRow("Fixed Desktop Video Grid Columns") {
                         Picker("Grid Columns", selection: $store.settings.macGridColumns) {
                             ForEach(AppSettings.availableMacGridColumnCounts, id: \.self) { count in
                                 Text("\(count) Columns").tag(count)
@@ -212,14 +211,14 @@ struct MacSettingsPaneContent: View {
                         }
                         .frame(width: 190)
                     }
-                    LabeledContent("Narrow Window Columns") {
+                    settingsRow("Narrow Window Columns") {
                         Picker("Columns (Portrait)", selection: $store.settings.gridColumnsPortrait) {
                             ForEach(AppSettings.availableGridColumnCounts, id: \.self) { Text("\($0)").tag($0) }
                         }
                         .frame(width: 120)
                         .accessibilityIdentifier("settings.gridColumnsPortraitPicker")
                     }
-                    LabeledContent("Wide Window Columns") {
+                    settingsRow("Wide Window Columns") {
                         Picker("Columns (Landscape)", selection: $store.settings.gridColumnsLandscape) {
                             ForEach(AppSettings.availableGridColumnCounts, id: \.self) { Text("\($0)").tag($0) }
                         }
@@ -228,27 +227,25 @@ struct MacSettingsPaneContent: View {
                     }
                 }
                 Toggle("Smooth Card Hover Elevation", isOn: $store.settings.cardHoverEffectsEnabled)
-                LabeledContent("Card Corner Style") {
+                settingsRow("Card Corner Style") {
                     Picker("Card Corner Style", selection: $store.settings.cardCornerStyle) {
                         ForEach(AppSettings.CardCornerStyle.allCases, id: \.self) { style in
                             Text(style.displayName).tag(style)
                         }
                     }
                     .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .frame(width: 240)
+                    .fixedSize()
                 }
-                LabeledContent("UI Spacing Density") {
+                settingsRow("UI Spacing Density") {
                     Picker("UI Density", selection: $store.settings.uiDensity) {
                         ForEach(AppSettings.UIDensity.allCases, id: \.self) { d in
                             Text(d.displayName).tag(d)
                         }
                     }
                     .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .frame(width: 240)
+                    .fixedSize()
                 }
-                LabeledContent("Thumbnail Style") {
+                settingsRow("Thumbnail Style") {
                     Picker(
                         "Thumbnails",
                         selection: Binding<Int>(
@@ -267,8 +264,7 @@ struct MacSettingsPaneContent: View {
                         Text("Compact").tag(2)
                     }
                     .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .frame(width: 260)
+                    .fixedSize()
                     .accessibilityIdentifier("settings.thumbnailStylePicker")
                 }
             }
@@ -373,7 +369,7 @@ struct MacSettingsPaneContent: View {
                 Toggle("Enable Live & Timed Chat Viewer Panel", isOn: $store.settings.showLiveChatPanel)
                 Toggle("Show Related / Up Next Videos Panel", isOn: $store.settings.showRelatedVideosPanel)
                 Toggle("Show Comments Section Below Description", isOn: $store.settings.showCommentsSection)
-                LabeledContent("Default Right-Side Panel Tab") {
+                settingsRow("Default Right-Side Panel Tab") {
                     Picker("Default Tab", selection: $store.settings.defaultRightPanelTab) {
                         ForEach(AppSettings.WatchRightPanelTab.allCases, id: \.self) { tab in
                             Text(tab.displayName).tag(tab)
@@ -391,14 +387,13 @@ struct MacSettingsPaneContent: View {
         @Bindable var store = store
         return VStack(alignment: .leading, spacing: 16) {
             settingsCard("Player Engine & External Player Changer") {
-                LabeledContent("Built-In Player Engine") {
+                settingsRow("Built-In Player Engine") {
                     Picker("Built-In Player Engine", selection: $store.settings.useTOSPlayerOnMac) {
-                        Text("IFrame Player (TOS-compliant)").tag(true)
-                        Text("Direct Stream (AVPlayer — Ad-Free)").tag(false)
+                        Text("IFrame (TOS)").tag(true)
+                        Text("Direct Stream (Ad-Free)").tag(false)
                     }
                     .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .frame(width: 340)
+                    .fixedSize()
                     .accessibilityIdentifier("settings.useTOSPlayerOnMacToggle")
                 }
                 Text(
@@ -411,7 +406,7 @@ struct MacSettingsPaneContent: View {
 
                 Divider()
 
-                LabeledContent("Default Player When Opening Videos") {
+                settingsRow("Default Player When Opening Videos") {
                     Picker("Default External Player", selection: $store.settings.macExternalPlayer) {
                         ForEach(AppSettings.MacExternalPlayer.allCases, id: \.self) { target in
                             Text(target.rawValue).tag(target)
@@ -428,7 +423,7 @@ struct MacSettingsPaneContent: View {
             }
 
             settingsCard("Audio, Language & Background Playback") {
-                LabeledContent("Preferred Audio Language") {
+                settingsRow("Preferred Audio Language") {
                     Picker("Preferred Audio Language", selection: $store.settings.preferredAudioLanguage) {
                         Text("System Default").tag(nil as String?)
                         Divider()
@@ -447,7 +442,7 @@ struct MacSettingsPaneContent: View {
                     .accessibilityIdentifier("settings.preferredAudioLanguageRow")
                 }
 
-                LabeledContent("Preferred Subtitle / Caption Language") {
+                settingsRow("Preferred Subtitle / Caption Language") {
                     Picker("Preferred Captions", selection: $store.settings.preferredCaptionLanguage) {
                         Text("Off").tag(nil as String?)
                         Divider()
@@ -478,7 +473,7 @@ struct MacSettingsPaneContent: View {
             }
 
             settingsCard("Playback, Speeds, Video Fit & Stream Quality") {
-                LabeledContent("Default Playback Speed") {
+                settingsRow("Default Playback Speed") {
                     Picker("Playback Speed", selection: $store.settings.playbackSpeed) {
                         ForEach(store.settings.effectiveAvailableSpeeds, id: \.self) { s in
                             Text(s == 1.0 ? "Normal (1×)" : String(format: "%.2g×", s)).tag(s)
@@ -487,7 +482,7 @@ struct MacSettingsPaneContent: View {
                     .frame(width: 160)
                 }
                 Toggle("Enable Extended Morphe Speeds (up to 4.0×)", isOn: $store.settings.customPlaybackSpeedsEnabled)
-                LabeledContent("Default Quality") {
+                settingsRow("Default Quality") {
                     Picker("Default Quality", selection: $store.settings.preferredQuality) {
                         ForEach(AppSettings.VideoQuality.allCases, id: \.self) { q in
                             Text(q.rawValue.capitalized).tag(q)
@@ -496,16 +491,15 @@ struct MacSettingsPaneContent: View {
                     .frame(width: 160)
                     .accessibilityIdentifier("settings.preferredQualityPicker")
                 }
-                LabeledContent("Video Fit") {
+                settingsRow("Video Fit") {
                     Picker("Video Fit", selection: $store.settings.videoGravityMode) {
                         Text("Fit (Letterbox)").tag(AppSettings.VideoGravityMode.fit)
                         Text("Fill (Crop)").tag(AppSettings.VideoGravityMode.fill)
                     }
                     .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .frame(width: 200)
+                    .fixedSize()
                 }
-                LabeledContent("Hide Controls After") {
+                settingsRow("Hide Controls After") {
                     Picker("Hide Controls After", selection: $store.settings.controlsHideTimeout) {
                         Text("2s").tag(2)
                         Text("3s").tag(3)
@@ -538,7 +532,7 @@ struct MacSettingsPaneContent: View {
                     .accessibilityIdentifier("settings.preferH264Toggle")
 
                 Divider()
-                LabeledContent("PO Token Service URL (Optional)") {
+                settingsRow("PO Token Service URL (Optional)") {
                     TextField("http://127.0.0.1:4416", text: $poTokenURLDraft)
                         .textFieldStyle(.roundedBorder)
                         .frame(width: 240)

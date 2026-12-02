@@ -23,6 +23,8 @@ struct MacWatchView: View {
     @State var isChannelFollowed = false
     @State var playlistPickerMode: PlaylistPickerSheet.Mode?
     @State var statusBannerText: String?
+    @State var commentsSearchQuery: String = ""
+    @State var commentsTimedOnly: Bool = false
     @State private var showCinemaTopOverlay = false
 
     var body: some View {
@@ -149,16 +151,30 @@ struct MacWatchView: View {
         showSidePanel: Bool,
         isWide: Bool
     ) -> some View {
-        ScrollView {
+        // Compute exact 16:9 stage dimensions BEFORE passing to WKWebView / AVPlayerLayer:
+        // Previously `.aspectRatio(16/9, contentMode: .fit)` followed by `.frame(maxHeight: ...)`
+        // left the underlying NSView taller than the clamped layout frame so it overflowed ("no-clipped")
+        // over the video title & channel bar below!
+        let horizontalInset: CGFloat = coordinator.isTheaterMode ? 0 : 20
+        let availableStageWidth = max(320, viewportSize.width - horizontalInset * 2)
+        let maxStageHeight = max(280, viewportSize.height * 0.66)
+        let stageHeight = min(availableStageWidth * 9.0 / 16.0, maxStageHeight)
+        let stageWidth = min(availableStageWidth, stageHeight * 16.0 / 9.0)
+        let stageRadius = coordinator.isTheaterMode ? 0 : store.settings.resolvedCornerRadius
+
+        return ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 ZStack {
-                    Color.black.opacity(0.92)
-                    let stageRadius = coordinator.isTheaterMode ? 0 : store.settings.resolvedCornerRadius
+                    if coordinator.isTheaterMode {
+                        Color.black
+                    }
                     videoPlayerStage(cornerRadius: stageRadius)
-                        .aspectRatio(16.0 / 9.0, contentMode: .fit)
-                        .frame(maxHeight: max(320, viewportSize.height * 0.68))
+                        .frame(width: stageWidth, height: stageHeight)
                 }
                 .frame(maxWidth: .infinity)
+                .frame(height: stageHeight)
+                .padding(.horizontal, horizontalInset)
+                .padding(.top, coordinator.isTheaterMode ? 0 : 14)
 
                 if isWide && showSidePanel {
                     HStack(alignment: .top, spacing: 20) {
@@ -259,106 +275,109 @@ struct MacWatchView: View {
 
     @ViewBuilder
     private func videoPlayerStage(cornerRadius: CGFloat) -> some View {
+        let ambientThumb = coordinator.currentVideo?.highQualityThumbnailURL
+            ?? coordinator.currentVideo?.thumbnailURL
+        let showAmbient = store.settings.ambientModeEnabled
+            && !coordinator.isFullWindowCinema
+            && !coordinator.isTheaterMode
+
         ZStack {
-            let ambientThumb = coordinator.currentVideo?.highQualityThumbnailURL
-                ?? coordinator.currentVideo?.thumbnailURL
-            if store.settings.ambientModeEnabled && !coordinator.isFullWindowCinema,
-                let thumb = ambientThumb
-            {
-                AsyncImage(url: thumb) { phase in
-                    if case .success(let img) = phase {
-                        img.resizable()
-                            .scaledToFill()
-                            .blur(radius: 56)
-                            .opacity(colorScheme == .dark ? 0.50 : 0.25)
-                            .scaleEffect(1.08)
+            Color.black
+
+            if coordinator.isPiPActive {
+                VStack(spacing: 12) {
+                    Image(systemName: "pip.fill")
+                        .font(.system(size: 38))
+                        .foregroundStyle(.white.opacity(0.8))
+                    Text("Playing in Picture-in-Picture")
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                    Button("Bring Video Back Here") {
+                        coordinator.togglePiP()
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+            } else if coordinator.isUsingTOSPlayer, let tosVM = coordinator.tosVM {
+                YouTubeWebPlayerView(
+                    webView: tosVM.webView,
+                    reattachToken: coordinator.webViewReattachToken,
+                    onWindowReady: { [weak tosVM] in
+                        tosVM?.startIfNeededWhenWindowReady()
+                    }
+                )
+                .id(tosVM.videoId)
+                if !tosVM.isReady && tosVM.playerError == nil {
+                    ProgressView()
+                        .controlSize(.large)
+                        .tint(.white)
+                        .allowsHitTesting(false)
+                }
+                if let seg = tosVM.currentToastSegment {
+                    sponsorToastButton(
+                        title: "Skip \(seg.category.displayName)",
+                        icon: "forward.fill"
+                    ) {
+                        tosVM.seekTo(seg.end)
+                        tosVM.currentToastSegment = nil
+                    }
+                }
+                if let autoSeg = tosVM.recentAutoSkip {
+                    sponsorToastButton(
+                        title: "Skipped \(autoSeg.category.displayName) — Undo",
+                        icon: "arrow.uturn.backward"
+                    ) {
+                        tosVM.undoAutoSkip()
+                    }
+                }
+            } else if let avVM = coordinator.avVM {
+                PlayerNSLayerView(
+                    player: avVM.player,
+                    videoGravity: store.settings.videoGravityMode.avGravity
+                )
+                if avVM.isLoading {
+                    ProgressView()
+                        .controlSize(.large)
+                        .tint(.white)
+                        .allowsHitTesting(false)
+                }
+                if let seg = avVM.currentToastSegment {
+                    sponsorToastButton(
+                        title: "Skip \(seg.category.displayName)",
+                        icon: "forward.fill"
+                    ) {
+                        avVM.seek(to: seg.end)
+                    }
+                }
+            }
+        }
+        // IMPORTANT: Do NOT wrap WKWebView / AVPlayerLayer in SwiftUI .clipShape(...)!
+        // Offscreen alpha-masking on macOS WindowServer blanks WebKit's cross-process
+        // GPU <video> IOSurface plane to solid black in Fullscreen and PiP.
+        .background {
+            if showAmbient, let thumb = ambientThumb {
+                GeometryReader { geo in
+                    AsyncImage(url: thumb) { phase in
+                        if case .success(let img) = phase {
+                            img.resizable()
+                                .scaledToFill()
+                                .frame(width: geo.size.width, height: geo.size.height)
+                                .blur(radius: 44)
+                                .opacity(colorScheme == .dark ? 0.45 : 0.22)
+                        }
                     }
                 }
                 .allowsHitTesting(false)
             }
-
-            ZStack {
-                Color.black
-
-                if coordinator.isPiPActive {
-                    VStack(spacing: 12) {
-                        Image(systemName: "pip.fill")
-                            .font(.system(size: 38))
-                            .foregroundStyle(.white.opacity(0.8))
-                        Text("Playing in Picture-in-Picture")
-                            .font(.headline)
-                            .foregroundStyle(.white)
-                        Button("Bring Video Back Here") {
-                            coordinator.togglePiP()
-                        }
-                        .buttonStyle(.borderedProminent)
-                    }
-                } else if coordinator.isUsingTOSPlayer, let tosVM = coordinator.tosVM {
-                    YouTubeWebPlayerView(
-                        webView: tosVM.webView,
-                        reattachToken: coordinator.webViewReattachToken,
-                        onWindowReady: { [weak tosVM] in
-                            tosVM?.startIfNeededWhenWindowReady()
-                        }
-                    )
-                    .id(tosVM.videoId)
-                    if !tosVM.isReady && tosVM.playerError == nil {
-                        ProgressView()
-                            .controlSize(.large)
-                            .tint(.white)
-                            .allowsHitTesting(false)
-                    }
-                    if let seg = tosVM.currentToastSegment {
-                        sponsorToastButton(
-                            title: "Skip \(seg.category.displayName)",
-                            icon: "forward.fill"
-                        ) {
-                            tosVM.seekTo(seg.end)
-                            tosVM.currentToastSegment = nil
-                        }
-                    }
-                    if let autoSeg = tosVM.recentAutoSkip {
-                        sponsorToastButton(
-                            title: "Skipped \(autoSeg.category.displayName) — Undo",
-                            icon: "arrow.uturn.backward"
-                        ) {
-                            tosVM.undoAutoSkip()
-                        }
-                    }
-                } else if let avVM = coordinator.avVM {
-                    PlayerNSLayerView(
-                        player: avVM.player,
-                        videoGravity: store.settings.videoGravityMode.avGravity
-                    )
-                    if avVM.isLoading {
-                        ProgressView()
-                            .controlSize(.large)
-                            .tint(.white)
-                            .allowsHitTesting(false)
-                    }
-                    if let seg = avVM.currentToastSegment {
-                        sponsorToastButton(
-                            title: "Skip \(seg.category.displayName)",
-                            icon: "forward.fill"
-                        ) {
-                            avVM.seek(to: seg.end)
-                        }
-                    }
-                }
-            }
-            // IMPORTANT: Do NOT wrap WKWebView / AVPlayerLayer in SwiftUI .clipShape(...)!
-            // Offscreen alpha-masking on macOS WindowServer blanks WebKit's cross-process
-            // GPU <video> IOSurface plane to solid black in Fullscreen and PiP.
-            .overlay(
-                Rectangle()
-                    .strokeBorder(.white.opacity(cornerRadius > 0 ? 0.10 : 0), lineWidth: 1)
-                    .allowsHitTesting(false)
-            )
-            .shadow(color: .black.opacity(cornerRadius > 0 ? 0.28 : 0), radius: 18, y: 8)
-            .onChange(of: coordinator.tosVM?.playerError) { _, error in
-                if let error, error.isFatal {
-                    coordinator.fallbackToStandardEngineIfNeeded()
-                }
+        }
+        .overlay(
+            Rectangle()
+                .strokeBorder(.white.opacity(cornerRadius > 0 ? 0.10 : 0), lineWidth: 1)
+                .allowsHitTesting(false)
+        )
+        .shadow(color: .black.opacity(cornerRadius > 0 ? 0.28 : 0), radius: 18, y: 8)
+        .onChange(of: coordinator.tosVM?.playerError) { _, error in
+            if let error, error.isFatal {
+                coordinator.fallbackToStandardEngineIfNeeded()
             }
         }
     }

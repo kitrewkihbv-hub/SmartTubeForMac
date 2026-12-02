@@ -990,7 +990,6 @@ final class WebPlayerHostNSView: NSView {
         }
         if webView.superview !== self {
             webView.removeFromSuperview()
-            NSLayoutConstraint.deactivate(webView.constraints)
             webView.translatesAutoresizingMaskIntoConstraints = true
             webView.autoresizingMask = [.width, .height]
             addSubview(webView)

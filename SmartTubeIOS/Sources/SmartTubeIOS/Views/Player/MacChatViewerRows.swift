@@ -197,4 +197,178 @@ struct YouTubeLiveChatEmbedView: NSViewRepresentable {
         webView.load(request)
     }
 }
+
+// MARK: - ChatTimelineScrubberView
+
+/// Interactive Chat Timeline + Activity Heatmap bar that lets users see where chat/comments
+/// spike across the video, scrub directly to any moment, and auto-sync chat with video time.
+struct ChatTimelineScrubberView: View {
+    let currentTime: Double
+    let duration: Double
+    let timedMessages: [LiveChatMessage]
+    let chapters: [Chapter]
+    let accentColor: Color
+    @Binding var autoSync: Bool
+    let onSeekAndJump: (Double) -> Void
+
+    private static let binCount = 28
+
+    private var effectiveDuration: Double {
+        if duration > 1 { return duration }
+        let maxMsg = timedMessages.compactMap(\.videoOffsetSeconds).max() ?? 0
+        return max(maxMsg, 60)
+    }
+
+    private var activityBins: [Double] {
+        let total = effectiveDuration
+        guard total > 0 else { return Array(repeating: 0.15, count: Self.binCount) }
+        var counts = Array(repeating: 0, count: Self.binCount)
+        for msg in timedMessages {
+            guard let sec = msg.videoOffsetSeconds, sec >= 0 else { continue }
+            let idx = min(Self.binCount - 1, max(0, Int((sec / total) * Double(Self.binCount))))
+            counts[idx] += 1
+        }
+        let peak = max(1, counts.max() ?? 1)
+        return counts.map { count in
+            timedMessages.isEmpty ? 0.22 : max(0.16, Double(count) / Double(peak))
+        }
+    }
+
+    var body: some View {
+        let total = effectiveDuration
+        let progress = min(1.0, max(0.0, currentTime / max(1, total)))
+        let bins = activityBins
+
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "chart.bar.xaxis")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(accentColor)
+                Text("\(formatDuration(currentTime)) / \(formatDuration(total))")
+                    .font(.caption2.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(.primary)
+                if !timedMessages.isEmpty {
+                    Text("· \(timedMessages.count) timed")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button {
+                    autoSync.toggle()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: autoSync ? "bolt.horizontal.circle.fill" : "bolt.horizontal.circle")
+                        Text("Sync")
+                    }
+                    .font(.caption2.weight(.semibold))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(
+                        autoSync ? accentColor.opacity(0.18) : Color.primary.opacity(0.07),
+                        in: Capsule()
+                    )
+                    .foregroundStyle(autoSync ? accentColor : .secondary)
+                }
+                .buttonStyle(.plain)
+                .help("Auto-scroll chat along with the video timeline")
+            }
+
+            // Interactive Heatmap + Playhead Scrubber
+            GeometryReader { geo in
+                let width = max(1, geo.size.width)
+                let height = geo.size.height
+                let playheadX = width * progress
+
+                ZStack(alignment: .bottomLeading) {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Color.primary.opacity(0.06))
+
+                    // 28-bin chat activity sparkline bars
+                    HStack(alignment: .bottom, spacing: 2) {
+                        ForEach(0..<bins.count, id: \.self) { idx in
+                            let binProgress = (Double(idx) + 0.5) / Double(bins.count)
+                            let isPast = binProgress <= progress
+                            RoundedRectangle(cornerRadius: 2)
+                                .fill(isPast ? accentColor : Color.primary.opacity(0.22))
+                                .frame(
+                                    maxWidth: .infinity,
+                                    minHeight: 4,
+                                    maxHeight: max(4, (height - 6) * bins[idx])
+                                )
+                        }
+                    }
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 3)
+
+                    // Chapter tick marks
+                    ForEach(chapters) { chap in
+                        if chap.startTime > 0 && chap.startTime < total {
+                            let xPos = width * (chap.startTime / total)
+                            Rectangle()
+                                .fill(Color.white.opacity(0.55))
+                                .frame(width: 1.5, height: height)
+                                .offset(x: xPos)
+                        }
+                    }
+
+                    // Active playhead indicator
+                    Capsule()
+                        .fill(Color.white)
+                        .frame(width: 3, height: height + 2)
+                        .shadow(color: .black.opacity(0.5), radius: 2)
+                        .offset(x: min(max(0, playheadX - 1.5), width - 3))
+                }
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            let ratio = min(1.0, max(0.0, value.location.x / width))
+                            onSeekAndJump(ratio * total)
+                        }
+                )
+            }
+            .frame(height: 26)
+
+            // Quick-jump moment pills when timed messages exist
+            if !timedMessages.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 5) {
+                        ForEach(sampledMoments(from: timedMessages, maxCount: 8)) { moment in
+                            if let sec = moment.videoOffsetSeconds {
+                                Button {
+                                    onSeekAndJump(sec)
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Text(formatDuration(sec))
+                                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                            .foregroundStyle(accentColor)
+                                        Text(moment.authorName)
+                                            .font(.system(size: 10, weight: .medium))
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 3)
+                                    .background(Color.primary.opacity(0.06), in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 7)
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    private func sampledMoments(from list: [LiveChatMessage], maxCount: Int) -> [LiveChatMessage] {
+        guard list.count > maxCount else { return list }
+        let step = Double(list.count - 1) / Double(max(1, maxCount - 1))
+        return (0..<maxCount).map { idx in
+            list[min(list.count - 1, Int((Double(idx) * step).rounded()))]
+        }
+    }
+}
 #endif

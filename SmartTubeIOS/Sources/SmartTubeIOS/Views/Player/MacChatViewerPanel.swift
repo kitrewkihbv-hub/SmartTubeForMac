@@ -145,8 +145,16 @@ struct MacWatchRightPanelView: View {
         if let chat = coordinator.liveChat {
             @Bindable var bindableChat = chat
             let isLiveOrNative = chat.hasNativeLiveChat || coordinator.watchDetails?.isLive == true
+            let timedMessages = chat.allTimedMessages(from: coordinator.commentsList)
+            let messages: [LiveChatMessage] = chat.hasNativeLiveChat
+                ? chat.displayedLiveMessages
+                : chat.synthesizedMessages(
+                    from: coordinator.commentsList,
+                    currentPlaybackTime: coordinator.currentPlaybackTime
+                )
+
             VStack(spacing: 0) {
-                // Chat toolbar
+                // Chat toolbar: Header + Always-Visible Search Bar + Interactive Timeline
                 VStack(spacing: 8) {
                     HStack(spacing: 8) {
                         HStack(spacing: 5) {
@@ -155,7 +163,7 @@ struct MacWatchRightPanelView: View {
                                 .frame(width: 8, height: 8)
                             let fallbackLabel = coordinator.watchDetails?.isLive == true
                                 ? "Live Stream Chat"
-                                : "Community & Timed Chat"
+                                : "Chat & Timed Moments"
                             Text(
                                 chat.hasNativeLiveChat
                                     ? (chat.isReplayChat ? "Live Chat Replay" : "Live Chat")
@@ -168,12 +176,12 @@ struct MacWatchRightPanelView: View {
                         if isLiveOrNative {
                             Picker("Mode", selection: $bindableChat.sourceMode) {
                                 ForEach(LiveChatController.ChatSourceMode.allCases, id: \.self) { mode in
-                                    Text(mode == .nativeStream ? "Native" : "Embed").tag(mode)
+                                    Text(mode == .nativeStream ? "Stream" : "Embed").tag(mode)
                                 }
                             }
                             .pickerStyle(.segmented)
                             .labelsHidden()
-                            .frame(width: 130)
+                            .fixedSize()
                         } else {
                             Picker("Filter", selection: $bindableChat.vodFilter) {
                                 ForEach(LiveChatController.VODFilter.allCases, id: \.self) { mode in
@@ -182,45 +190,86 @@ struct MacWatchRightPanelView: View {
                             }
                             .pickerStyle(.segmented)
                             .labelsHidden()
-                            .frame(width: 165)
+                            .fixedSize()
                         }
                     }
 
-                    if chat.sourceMode == .nativeStream {
-                        HStack(spacing: 6) {
-                            Image(systemName: "magnifyingglass")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            TextField("Filter chat messages…", text: $bindableChat.filterQuery)
-                                .textFieldStyle(.plain)
-                                .font(.caption)
-                            if !chat.filterQuery.isEmpty {
-                                Button {
-                                    chat.filterQuery = ""
-                                } label: {
-                                    Image(systemName: "xmark.circle.fill")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
+                    // Prominent Chat Search Bar
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(
+                                chat.filterQuery.isEmpty ? .secondary : store.settings.resolvedAccentColor
+                            )
+                        TextField(
+                            "Search chat, @username, or keyword…",
+                            text: Binding(
+                                get: { chat.filterQuery },
+                                set: { newValue in
+                                    chat.filterQuery = newValue
+                                    if !newValue.isEmpty && chat.sourceMode == .webEmbed {
+                                        chat.sourceMode = .nativeStream
+                                    }
                                 }
-                                .buttonStyle(.plain)
+                            )
+                        )
+                        .textFieldStyle(.plain)
+                        .font(.caption)
+
+                        if !chat.filterQuery.isEmpty {
+                            Text("\(messages.count)")
+                                .font(.caption2.monospacedDigit().weight(.bold))
+                                .foregroundStyle(store.settings.resolvedAccentColor)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(
+                                    store.settings.resolvedAccentColor.opacity(0.14),
+                                    in: Capsule()
+                                )
+
+                            Button {
+                                chat.filterQuery = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
                             }
-                            if chat.hasNativeLiveChat {
-                                Button {
-                                    chat.isPausedByUser.toggle()
-                                } label: {
-                                    Image(systemName: chat.isPausedByUser ? "play.circle.fill" : "pause.circle")
-                                        .font(.caption)
-                                        .foregroundStyle(
-                                            chat.isPausedByUser ? store.settings.resolvedAccentColor : .secondary
-                                        )
-                                }
-                                .buttonStyle(.plain)
-                                .help(chat.isPausedByUser ? "Resume Live Chat" : "Pause Live Chat")
-                            }
+                            .buttonStyle(.plain)
                         }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+
+                        if chat.hasNativeLiveChat {
+                            Button {
+                                chat.isPausedByUser.toggle()
+                            } label: {
+                                Image(systemName: chat.isPausedByUser ? "play.circle.fill" : "pause.circle")
+                                    .font(.caption)
+                                    .foregroundStyle(
+                                        chat.isPausedByUser ? store.settings.resolvedAccentColor : .secondary
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .help(chat.isPausedByUser ? "Resume Live Chat" : "Pause Live Chat")
+                        }
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+
+                    // Interactive Chat Timeline Heatmap + Playhead Scrubber
+                    if coordinator.watchDetails?.isLive != true
+                        && (coordinator.currentDuration > 0 || !timedMessages.isEmpty)
+                    {
+                        ChatTimelineScrubberView(
+                            currentTime: coordinator.currentPlaybackTime,
+                            duration: coordinator.currentDuration,
+                            timedMessages: timedMessages,
+                            chapters: coordinator.chapters,
+                            accentColor: store.settings.resolvedAccentColor,
+                            autoSync: $bindableChat.autoSyncTimeline,
+                            onSeekAndJump: { targetSeconds in
+                                coordinator.seek(to: targetSeconds)
+                            }
+                        )
                     }
                 }
                 .padding(10)
@@ -231,12 +280,6 @@ struct MacWatchRightPanelView: View {
                     YouTubeLiveChatEmbedView(videoId: videoId)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    let messages: [LiveChatMessage] = chat.hasNativeLiveChat
-                        ? chat.displayedLiveMessages
-                        : chat.synthesizedMessages(
-                            from: coordinator.commentsList,
-                            currentPlaybackTime: coordinator.currentPlaybackTime
-                        )
                     if messages.isEmpty {
                         VStack(spacing: 10) {
                             if chat.isPolling || coordinator.isLoadingComments {
@@ -248,10 +291,20 @@ struct MacWatchRightPanelView: View {
                                 Image(systemName: "bubble.left.and.bubble.right")
                                     .font(.title2)
                                     .foregroundStyle(.secondary)
-                                Text("No chat messages yet")
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(.secondary)
-                                if coordinator.watchDetails?.isLive == true {
+                                Text(
+                                    chat.filterQuery.isEmpty
+                                        ? "No chat messages yet"
+                                        : "No chat messages matching \"\(chat.filterQuery)\""
+                                )
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                if !chat.filterQuery.isEmpty {
+                                    Button("Clear Search") {
+                                        chat.filterQuery = ""
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                } else if coordinator.watchDetails?.isLive == true {
                                     Button("Switch to YouTube Live Embed") {
                                         chat.sourceMode = .webEmbed
                                     }
@@ -287,6 +340,18 @@ struct MacWatchRightPanelView: View {
                                 guard chat.hasNativeLiveChat, !chat.isPausedByUser, let lastId else { return }
                                 withAnimation(.easeOut(duration: 0.2)) {
                                     proxy.scrollTo(lastId, anchor: .bottom)
+                                }
+                            }
+                            .onChange(of: Int(coordinator.currentPlaybackTime / 3.0)) { _, _ in
+                                guard chat.autoSyncTimeline, !chat.isPausedByUser else { return }
+                                let now = coordinator.currentPlaybackTime
+                                if let closest = messages.last(where: {
+                                    guard let off = $0.videoOffsetSeconds else { return false }
+                                    return off <= now + 2
+                                }) {
+                                    withAnimation(.easeOut(duration: 0.22)) {
+                                        proxy.scrollTo(closest.id, anchor: .center)
+                                    }
                                 }
                             }
                         }

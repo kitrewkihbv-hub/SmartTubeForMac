@@ -10,11 +10,18 @@ import SwiftUI
 struct MacMiniPlayerView: View {
     @Bindable var coordinator: MacPlayerCoordinator
     @Environment(SettingsStore.self) private var store
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var isHovered = false
 
+    private var dockCardColor: Color {
+        colorScheme == .dark
+            ? Color(red: 0.13, green: 0.13, blue: 0.15)
+            : Color(red: 0.94, green: 0.94, blue: 0.96)
+    }
+
     var body: some View {
-        VStack(spacing: 0) {
+        VStack(spacing: 4) {
             ZStack {
                 Color.black
 
@@ -94,6 +101,13 @@ struct MacMiniPlayerView: View {
                         )
                     )
                 }
+
+                // Visually rounds the 4 corners of the video frame using an opaque inverse
+                // bezel in the dock card color — NEVER applies SwiftUI .clipShape offscreen
+                // alpha masking to WKWebView, so hardware <video> IOSurface stays 100% live!
+                MiniPlayerCornerMaskShape(cornerRadius: 12)
+                    .fill(dockCardColor, style: FillStyle(eoFill: true))
+                    .allowsHitTesting(false)
             }
             .frame(width: 352, height: 198)
 
@@ -142,22 +156,42 @@ struct MacMiniPlayerView: View {
                 .buttonStyle(.plain)
                 .disabled(!coordinator.hasNextVideo)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
             .frame(width: 352)
-            .background(.regularMaterial)
         }
+        .padding(7)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(dockCardColor)
+        )
         .overlay(
-            Rectangle()
-                .strokeBorder(Color.primary.opacity(0.16), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.14), lineWidth: 1)
                 .allowsHitTesting(false)
         )
-        .shadow(color: .black.opacity(0.35), radius: 20, y: 8)
+        .shadow(color: .black.opacity(0.38), radius: 22, y: 10)
         .onHover { hovering in
             withAnimation(.easeInOut(duration: 0.15)) {
                 isHovered = hovering
             }
         }
+    }
+}
+
+/// Even-odd inverse rounded-rect path that paints ONLY the four tiny outer corner wedges.
+private struct MiniPlayerCornerMaskShape: Shape {
+    let cornerRadius: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.addRect(rect.insetBy(dx: -0.5, dy: -0.5))
+        path.addRoundedRect(
+            in: rect,
+            cornerSize: CGSize(width: cornerRadius, height: cornerRadius),
+            style: .continuous
+        )
+        return path
     }
 }
 #endif

@@ -29,6 +29,7 @@ public final class LiveChatController {
     public private(set) var hasNativeLiveChat: Bool = false
     public private(set) var isReplayChat: Bool = false
     public var isPausedByUser: Bool = false
+    public var autoSyncTimeline: Bool = true
     public var filterQuery: String = ""
     public var vodFilter: VODFilter = .all
     public var sourceMode: ChatSourceMode = .nativeStream
@@ -99,6 +100,28 @@ public final class LiveChatController {
         }
 
         return applyQueryFilter(to: filteredByMode)
+    }
+
+    /// Returns all timestamped messages across live replay and comments, sorted chronologically,
+    /// used to render the interactive Chat Timeline activity graph and scrubber.
+    public func allTimedMessages(from comments: [Comment]) -> [LiveChatMessage] {
+        let liveTimed = liveMessages.filter { $0.videoOffsetSeconds != nil }
+        if !liveTimed.isEmpty {
+            return liveTimed.sorted { ($0.videoOffsetSeconds ?? 0) < ($1.videoOffsetSeconds ?? 0) }
+        }
+        return comments.compactMap { comment -> LiveChatMessage? in
+            guard let sec = findTimestamps(in: comment.text).first?.seconds else { return nil }
+            return LiveChatMessage(
+                id: comment.id,
+                authorName: comment.author.isEmpty ? "Viewer" : comment.author,
+                authorAvatarURL: comment.authorAvatarURL,
+                message: comment.text,
+                timestampText: formatDuration(sec),
+                videoOffsetSeconds: sec,
+                paidAmountText: comment.likeCount.isEmpty ? nil : "👍 \(comment.likeCount)"
+            )
+        }
+        .sorted { ($0.videoOffsetSeconds ?? 0) < ($1.videoOffsetSeconds ?? 0) }
     }
 
     /// Returns live messages filtered by `filterQuery`.

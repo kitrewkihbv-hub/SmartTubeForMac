@@ -575,15 +575,50 @@ extension MacWatchView {
     // MARK: - Comments Section
 
     var commentsCard: some View {
-        let comments = coordinator.commentsList
+        let allComments = coordinator.commentsList
+        let trimmedSearch = commentsSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let filteredComments: [Comment] = allComments.filter { comment in
+            if commentsTimedOnly && findTimestamps(in: comment.text).isEmpty {
+                return false
+            }
+            if !trimmedSearch.isEmpty {
+                return comment.text.localizedCaseInsensitiveContains(trimmedSearch)
+                    || comment.author.localizedCaseInsensitiveContains(trimmedSearch)
+            }
+            return true
+        }
+        let timedChatMessages = coordinator.liveChat?.allTimedMessages(from: allComments) ?? []
+
         return VStack(alignment: .leading, spacing: 14) {
-            HStack {
+            HStack(spacing: 10) {
                 Label(
-                    comments.isEmpty ? "Comments" : "\(comments.count) Comments",
+                    allComments.isEmpty ? "Comments" : "\(allComments.count) Comments",
                     systemImage: "text.bubble"
                 )
                 .font(.headline)
+
                 Spacer()
+
+                Button {
+                    commentsTimedOnly.toggle()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "clock")
+                        Text("Timed Only")
+                    }
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(
+                        commentsTimedOnly
+                            ? store.settings.resolvedAccentColor.opacity(0.18)
+                            : Color.primary.opacity(0.07),
+                        in: Capsule()
+                    )
+                    .foregroundStyle(commentsTimedOnly ? store.settings.resolvedAccentColor : .secondary)
+                }
+                .buttonStyle(.plain)
+
                 Button {
                     coordinator.refreshComments()
                 } label: {
@@ -594,7 +629,48 @@ extension MacWatchView {
                 .help("Reload Comments")
             }
 
-            if coordinator.isLoadingComments && comments.isEmpty {
+            if !allComments.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(
+                            trimmedSearch.isEmpty ? .secondary : store.settings.resolvedAccentColor
+                        )
+                    TextField("Search comments, @author, or timestamps…", text: $commentsSearchQuery)
+                        .textFieldStyle(.plain)
+                        .font(.subheadline)
+                    if !trimmedSearch.isEmpty {
+                        Text("\(filteredComments.count) matches")
+                            .font(.caption2.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(store.settings.resolvedAccentColor)
+                        Button {
+                            commentsSearchQuery = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+
+                if !timedChatMessages.isEmpty || coordinator.currentDuration > 0 {
+                    ChatTimelineScrubberView(
+                        currentTime: coordinator.currentPlaybackTime,
+                        duration: coordinator.currentDuration,
+                        timedMessages: timedChatMessages,
+                        chapters: coordinator.chapters,
+                        accentColor: store.settings.resolvedAccentColor,
+                        autoSync: .constant(false),
+                        onSeekAndJump: { sec in coordinator.seek(to: sec) }
+                    )
+                }
+            }
+
+            if coordinator.isLoadingComments && allComments.isEmpty {
                 HStack(spacing: 10) {
                     ProgressView().controlSize(.small)
                     Text("Loading comments…")
@@ -602,16 +678,21 @@ extension MacWatchView {
                         .foregroundStyle(.secondary)
                 }
                 .padding(.vertical, 12)
-            } else if comments.isEmpty {
+            } else if allComments.isEmpty {
                 Text("Comments are turned off or unavailable for this video.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 8)
+            } else if filteredComments.isEmpty {
+                Text("No comments matched your filter.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .padding(.vertical, 8)
             } else {
                 LazyVStack(alignment: .leading, spacing: 14) {
-                    ForEach(comments) { comment in
+                    ForEach(filteredComments) { comment in
                         CommentRowView(comment: comment)
-                        if comment.id != comments.last?.id {
+                        if comment.id != filteredComments.last?.id {
                             Divider().opacity(0.5)
                         }
                     }
