@@ -89,7 +89,7 @@ EOF
     xcodegen generate
 )
 
-echo "==> Building Release SmartTube.app for macOS..."
+echo "==> Building Universal Release SmartTube.app (Apple Silicon arm64 + Intel x86_64)..."
 BUILD_LOG="$WORK_DIR/xcodebuild-macos.log"
 if ! xcodebuild build \
     -project "$MAC_STAGE/SmartTubeMacBuild.xcodeproj" \
@@ -97,6 +97,8 @@ if ! xcodebuild build \
     -configuration Release \
     -destination "generic/platform=macOS" \
     -derivedDataPath "$DERIVED_DATA" \
+    ARCHS="arm64 x86_64" \
+    ONLY_ACTIVE_ARCH=NO \
     CODE_SIGNING_ALLOWED=NO \
     CODE_SIGNING_REQUIRED=NO \
     CODE_SIGN_IDENTITY="" \
