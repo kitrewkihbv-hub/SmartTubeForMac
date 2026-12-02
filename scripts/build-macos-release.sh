@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds a ready-to-install macOS SmartTube.app bundle and packages BOTH:
+# Builds a native macOS SmartTube.app bundle and packages BOTH:
 #   1. releases/SmartTube-macOS.app.zip  (BoringNotch-style: unzip -> drag to /Applications)
 #   2. releases/SmartTube-macOS.dmg      (Drag-and-drop DMG with /Applications shortcut)
 #
@@ -12,16 +12,7 @@ OUT_DIR="${SMARTTUBE_RELEASE_DIR:-$ROOT_DIR/releases}"
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/smarttube-macos-build.XXXXXX")"
 DERIVED_DATA="$WORK_DIR/DerivedData"
 
-CREATED_SECRETS=0
-CREATED_PLIST=0
-
 cleanup() {
-    if [[ "$CREATED_SECRETS" -eq 1 ]]; then
-        rm -f "$ROOT_DIR/SmartTubeApp/Config/Secrets.xcconfig"
-    fi
-    if [[ "$CREATED_PLIST" -eq 1 ]]; then
-        rm -f "$ROOT_DIR/SmartTubeApp/SmartTubeApp/GoogleService-Info.plist"
-    fi
     rm -rf "$WORK_DIR"
 }
 trap cleanup EXIT
@@ -31,29 +22,77 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
     exit 1
 fi
 
-echo "==> Preparing build configuration..."
-if [[ ! -f "$ROOT_DIR/SmartTubeApp/Config/Secrets.xcconfig" ]]; then
-    cp "$ROOT_DIR/SmartTubeApp/Config/Secrets.xcconfig.example" \
-       "$ROOT_DIR/SmartTubeApp/Config/Secrets.xcconfig"
-    CREATED_SECRETS=1
+if ! command -v xcodegen >/dev/null 2>&1; then
+    if command -v brew >/dev/null 2>&1; then
+        echo "==> Installing xcodegen via Homebrew..."
+        brew install xcodegen
+    else
+        echo "error: xcodegen is required (install via 'brew install xcodegen')." >&2
+        exit 1
+    fi
 fi
 
-if [[ ! -f "$ROOT_DIR/SmartTubeApp/SmartTubeApp/GoogleService-Info.plist" ]]; then
-    # Syntactically valid placeholder IDs so build-time scripts succeed;
-    # AppEntry.swift automatically skips FirebaseApp.configure() when API_KEY starts with YOUR_.
-    sed \
-        -e 's|com.your.bundle.id|com.void.smarttube.app|g' \
-        -e 's|1:YOUR_SENDER_ID:ios:YOUR_GOOGLE_APP_ID|1:000000000000:ios:0000000000000000|g' \
-        "$ROOT_DIR/SmartTubeApp/SmartTubeApp/GoogleService-Info.plist.example" \
-        > "$ROOT_DIR/SmartTubeApp/SmartTubeApp/GoogleService-Info.plist"
-    CREATED_PLIST=1
-fi
+echo "==> Generating dedicated macOS application project (SmartTube.app)..."
+MAC_STAGE="$WORK_DIR/MacApp"
+mkdir -p "$MAC_STAGE/Sources"
+cp "$ROOT_DIR/SmartTubeApp/Sources/AppEntry.swift" "$MAC_STAGE/Sources/AppEntry.swift"
+cp "$ROOT_DIR/SmartTubeApp/SmartTubeApp/Info-macOS.plist" "$MAC_STAGE/Info.plist"
+cp -R "$ROOT_DIR/SmartTubeApp/SmartTubeApp/Assets.xcassets" "$MAC_STAGE/Assets.xcassets"
 
-APP_BUNDLE=""
+# Register AppIcon in Info.plist so Finder and /Applications show the macOS icon
+/usr/libexec/PlistBuddy -c "Add :CFBundleIconName string AppIcon" "$MAC_STAGE/Info.plist" 2>/dev/null || true
+/usr/libexec/PlistBuddy -c "Add :CFBundleIconFile string AppIcon" "$MAC_STAGE/Info.plist" 2>/dev/null || true
 
-echo "==> Attempting primary Xcode workspace macOS Release build..."
-if xcodebuild build \
-    -workspace "$ROOT_DIR/SmartTube.xcworkspace" \
+cat > "$MAC_STAGE/project.yml" <<EOF
+name: SmartTubeMacBuild
+options:
+  deploymentTarget:
+    macOS: "14.0"
+packages:
+  SmartTubeIOS:
+    path: "$ROOT_DIR/SmartTubeIOS"
+  Firebase:
+    url: https://github.com/firebase/firebase-ios-sdk
+    from: 12.0.0
+targets:
+  SmartTube:
+    type: application
+    platform: macOS
+    sources:
+      - path: Sources
+      - path: Assets.xcassets
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.void.smarttube.app
+        PRODUCT_NAME: SmartTube
+        MARKETING_VERSION: "5.1"
+        CURRENT_PROJECT_VERSION: "24"
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        SWIFT_VERSION: "6.0"
+        ENABLE_HARDENED_RUNTIME: NO
+    dependencies:
+      - package: SmartTubeIOS
+        product: SmartTubeIOS
+      - package: SmartTubeIOS
+        product: SmartTubeIOSCore
+      - package: Firebase
+        product: FirebaseCore
+      - package: Firebase
+        product: FirebaseCrashlytics
+EOF
+
+(
+    cd "$MAC_STAGE"
+    xcodegen generate
+)
+
+echo "==> Building Release SmartTube.app for macOS..."
+BUILD_LOG="$WORK_DIR/xcodebuild-macos.log"
+if ! xcodebuild build \
+    -project "$MAC_STAGE/SmartTubeMacBuild.xcodeproj" \
     -scheme SmartTube \
     -configuration Release \
     -destination "generic/platform=macOS" \
@@ -62,151 +101,32 @@ if xcodebuild build \
     CODE_SIGNING_REQUIRED=NO \
     CODE_SIGN_IDENTITY="" \
     DEVELOPMENT_TEAM="" \
-    > "$WORK_DIR/xcodebuild-workspace.log" 2>&1; then
-    CANDIDATE="$DERIVED_DATA/Build/Products/Release/SmartTube.app"
-    if [[ -d "$CANDIDATE" ]]; then
-        APP_BUNDLE="$CANDIDATE"
-        echo "==> Workspace build succeeded: $APP_BUNDLE"
-    fi
-fi
-
-# Fallback: if the shared SmartTube.xcscheme's iOS-only widget BuildActionEntry prevents
-# a generic/platform=macOS scheme build, compile SmartTube for macOS cleanly via XCBuild
-# against a temporary macOS host package wrapping SmartTubeApp/Sources/AppEntry.swift.
-if [[ -z "$APP_BUNDLE" ]]; then
-    echo "==> Shared scheme includes iOS widget target; building standalone macOS host via XCBuild..."
-    HOST_PKG="$WORK_DIR/SmartTubeMacHost"
-    mkdir -p "$HOST_PKG/Sources"
-    cp "$ROOT_DIR/SmartTubeApp/Sources/AppEntry.swift" "$HOST_PKG/Sources/AppEntry.swift"
-
-    cat > "$HOST_PKG/Package.swift" <<EOF
-// swift-tools-version:6.0
-import PackageDescription
-
-let package = Package(
-    name: "SmartTubeMacHost",
-    defaultLocalization: "en",
-    platforms: [.macOS(.v14)],
-    dependencies: [
-        .package(path: "$ROOT_DIR/SmartTubeIOS"),
-        .package(url: "https://github.com/firebase/firebase-ios-sdk", from: "12.0.0"),
-    ],
-    targets: [
-        .executableTarget(
-            name: "SmartTube",
-            dependencies: [
-                .product(name: "SmartTubeIOS", package: "SmartTubeIOS"),
-                .product(name: "SmartTubeIOSCore", package: "SmartTubeIOSCore"),
-                .product(name: "FirebaseCore", package: "firebase-ios-sdk"),
-                .product(name: "FirebaseCrashlytics", package: "firebase-ios-sdk"),
-            ],
-            path: "Sources",
-            swiftSettings: [.swiftLanguageMode(.v6)]
-        ),
-    ]
-)
-EOF
-
-    # Fix package name reference for SmartTubeIOSCore (both products live in package "SmartTubeIOS")
-    python3 - <<PY
-p = "$HOST_PKG/Package.swift"
-with open(p, "r") as f:
-    s = f.read()
-s = s.replace('package: "SmartTubeIOSCore"', 'package: "SmartTubeIOS"')
-with open(p, "w") as f:
-    f.write(s)
-PY
-
-    HOST_DERIVED="$WORK_DIR/HostDerivedData"
-    if ! (
-        cd "$HOST_PKG"
-        xcodebuild build \
-            -scheme SmartTube \
-            -configuration Release \
-            -destination "generic/platform=macOS" \
-            -derivedDataPath "$HOST_DERIVED" \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            > "$WORK_DIR/xcodebuild-host.log" 2>&1
-    ); then
-        echo "==> Primary workspace log errors (if any):"
-        grep -E "error:" "$WORK_DIR/xcodebuild-workspace.log" | head -30 || true
-        echo "==> Host macOS build log errors:"
-        grep -E "error:" "$WORK_DIR/xcodebuild-host.log" | head -40 || true
-        if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
-            grep -E "error:" "$WORK_DIR/xcodebuild-host.log" | head -20 | while IFS= read -r line; do
-                echo "::error::$line"
-            done
-        fi
-        tail -80 "$WORK_DIR/xcodebuild-host.log"
-        exit 65
-    fi
-
-    PRODUCTS_DIR="$HOST_DERIVED/Build/Products/Release"
-    BIN_PATH="$PRODUCTS_DIR/SmartTube"
-    if [[ ! -f "$BIN_PATH" ]]; then
-        echo "error: compiled SmartTube binary not found at $BIN_PATH" >&2
-        exit 1
-    fi
-
-    ASSEMBLED_APP="$WORK_DIR/Assembled/SmartTube.app"
-    mkdir -p "$ASSEMBLED_APP/Contents/MacOS" "$ASSEMBLED_APP/Contents/Resources"
-    cp "$BIN_PATH" "$ASSEMBLED_APP/Contents/MacOS/SmartTube"
-    chmod +x "$ASSEMBLED_APP/Contents/MacOS/SmartTube"
-
-    # Copy all SwiftPM resource bundles (e.g. SmartTubeIOS_SmartTubeIOS.bundle)
-    for bundle in "$PRODUCTS_DIR"/*.bundle; do
-        if [[ -d "$bundle" ]]; then
-            cp -R "$bundle" "$ASSEMBLED_APP/Contents/Resources/"
-        fi
-    done
-
-    # Copy any dynamically linked frameworks if produced
-    if [[ -d "$PRODUCTS_DIR/PackageFrameworks" ]]; then
-        mkdir -p "$ASSEMBLED_APP/Contents/Frameworks"
-        for fw in "$PRODUCTS_DIR/PackageFrameworks"/*.framework; do
-            if [[ -d "$fw" ]]; then
-                cp -R "$fw" "$ASSEMBLED_APP/Contents/Frameworks/"
-            fi
+    > "$BUILD_LOG" 2>&1; then
+    echo "==> xcodebuild failed; compiler errors:"
+    grep -E "error:" "$BUILD_LOG" | head -40 || true
+    if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
+        grep -E "error:" "$BUILD_LOG" | head -25 | while IFS= read -r line; do
+            echo "::error::$line"
         done
-        install_name_tool -add_rpath "@executable_path/../Frameworks" \
-            "$ASSEMBLED_APP/Contents/MacOS/SmartTube" 2>/dev/null || true
     fi
-
-    # Compile Assets.xcassets (AppIcon.icns + Assets.car) for macOS
-    ASSETS_PATH="$ROOT_DIR/SmartTubeApp/SmartTubeApp/Assets.xcassets"
-    if [[ -d "$ASSETS_PATH" ]]; then
-        xcrun actool "$ASSETS_PATH" \
-            --compile "$ASSEMBLED_APP/Contents/Resources" \
-            --platform macosx \
-            --minimum-deployment-target 14.0 \
-            --app-icon AppIcon \
-            --output-partial-info-plist "$WORK_DIR/assetcatalog-info.plist" \
-            > /dev/null || true
-    fi
-
-    # Render Info.plist from Info-macOS.plist with concrete bundle values
-    sed \
-        -e 's|\$(DEVELOPMENT_LANGUAGE)|en|g' \
-        -e 's|\$(EXECUTABLE_NAME)|SmartTube|g' \
-        -e 's|\$(PRODUCT_BUNDLE_IDENTIFIER)|com.void.smarttube.app|g' \
-        -e 's|\$(PRODUCT_NAME)|SmartTube|g' \
-        -e 's|\$(MARKETING_VERSION)|5.1|g' \
-        -e 's|\$(CURRENT_PROJECT_VERSION)|24|g' \
-        "$ROOT_DIR/SmartTubeApp/SmartTubeApp/Info-macOS.plist" \
-        > "$ASSEMBLED_APP/Contents/Info.plist"
-
-    # Ensure AppIcon is registered in Info.plist
-    /usr/libexec/PlistBuddy -c "Add :CFBundleIconFile string AppIcon" \
-        "$ASSEMBLED_APP/Contents/Info.plist" 2>/dev/null || true
-    /usr/libexec/PlistBuddy -c "Add :CFBundleIconName string AppIcon" \
-        "$ASSEMBLED_APP/Contents/Info.plist" 2>/dev/null || true
-    /usr/libexec/PlistBuddy -c "Add :LSMinimumSystemVersion string 14.0" \
-        "$ASSEMBLED_APP/Contents/Info.plist" 2>/dev/null || true
-
-    printf "APPL????" > "$ASSEMBLED_APP/Contents/PkgInfo"
-    APP_BUNDLE="$ASSEMBLED_APP"
+    tail -100 "$BUILD_LOG"
+    exit 65
 fi
+
+APP_BUNDLE="$DERIVED_DATA/Build/Products/Release/SmartTube.app"
+if [[ ! -d "$APP_BUNDLE" ]]; then
+    APP_BUNDLE="$(find "$DERIVED_DATA/Build/Products" -maxdepth 3 -name "SmartTube.app" -type d | head -1)"
+fi
+
+if [[ -z "$APP_BUNDLE" || ! -d "$APP_BUNDLE" ]]; then
+    echo "error: SmartTube.app was not found in DerivedData after build." >&2
+    if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
+        echo "::error::SmartTube.app was not found in DerivedData after build."
+    fi
+    exit 1
+fi
+
+echo "==> Built app bundle: $APP_BUNDLE"
 
 # Stage clean final SmartTube.app and ad-hoc sign WITHOUT provisioning-restricted entitlements
 # so macOS AMFI / Gatekeeper never SIGKILLs the app when launched from /Applications.
