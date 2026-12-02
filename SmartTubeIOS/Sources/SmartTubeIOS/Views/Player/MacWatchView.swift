@@ -23,6 +23,7 @@ struct MacWatchView: View {
     @State var isChannelFollowed = false
     @State var playlistPickerMode: PlaylistPickerSheet.Mode?
     @State var statusBannerText: String?
+    @State private var showCinemaTopOverlay = false
 
     var body: some View {
         GeometryReader { geo in
@@ -102,7 +103,7 @@ struct MacWatchView: View {
         }
         .onExitCommand {
             if coordinator.isFullWindowCinema {
-                coordinator.isFullWindowCinema = false
+                coordinator.exitTrueFullscreen()
             } else if coordinator.isTheaterMode {
                 coordinator.isTheaterMode = false
             } else {
@@ -204,34 +205,54 @@ struct MacWatchView: View {
         ZStack(alignment: .topTrailing) {
             Color.black.ignoresSafeArea()
             videoPlayerStage(cornerRadius: 0)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .ignoresSafeArea()
-            HStack(spacing: 8) {
-                Button {
-                    coordinator.togglePiP()
-                } label: {
-                    Label("PiP", systemImage: "pip.enter")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .background(.ultraThinMaterial, in: Capsule())
-                }
-                .buttonStyle(.plain)
 
-                Button {
-                    coordinator.isFullWindowCinema = false
-                } label: {
-                    Label("Exit Full Window", systemImage: "arrow.down.right.and.arrow.up.left")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .background(.ultraThinMaterial, in: Capsule())
+            // Auto-hiding top-right corner hover zone: completely invisible while watching;
+            // only reveals PiP & Exit Fullscreen when moving cursor into the top-right corner.
+            ZStack(alignment: .topTrailing) {
+                Color.clear
+                    .frame(width: 260, height: 56)
+                    .contentShape(Rectangle())
+
+                if showCinemaTopOverlay {
+                    HStack(spacing: 8) {
+                        Button {
+                            coordinator.togglePiP()
+                        } label: {
+                            Label("PiP", systemImage: "pip.enter")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .background(.black.opacity(0.78), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            coordinator.exitTrueFullscreen()
+                        } label: {
+                            Label("Exit Fullscreen", systemImage: "arrow.down.right.and.arrow.up.left")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .background(.black.opacity(0.78), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.top, 14)
+                    .padding(.trailing, 18)
+                    .transition(.opacity)
                 }
-                .buttonStyle(.plain)
             }
-            .padding(18)
+            .onHover { hovering in
+                withAnimation(.easeInOut(duration: 0.15)) {
+                    showCinemaTopOverlay = hovering
+                }
+            }
         }
+        .ignoresSafeArea()
     }
 
     // MARK: - Player Stage + Ambient Cinema Glow
@@ -462,10 +483,10 @@ struct MacWatchView: View {
                         }
                     }
                     actionPillButton(
-                        title: "Cinema",
+                        title: "Fullscreen",
                         icon: "arrow.up.left.and.arrow.down.right"
                     ) {
-                        coordinator.isFullWindowCinema = true
+                        coordinator.toggleTrueFullscreen()
                     }
                     saveMenuPill
                     shareMenuPill

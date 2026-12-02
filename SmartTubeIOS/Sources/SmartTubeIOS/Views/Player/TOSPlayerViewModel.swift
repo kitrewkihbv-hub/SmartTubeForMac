@@ -144,6 +144,9 @@ final class TOSPlayerViewModel: NSObject {
     var onPlayNext: ((Video) -> Void)?
     /// Wired by TOSPlayerView to pop `TOSPlayerStateStore.history` and re-play it.
     var onPlayPrevious: (() -> Void)?
+    /// Wired on macOS to toggle native full-bleed fullscreen when the user clicks
+    /// YouTube's built-in fullscreen button, double-clicks the video, or presses `F`.
+    var onToggleFullscreen: (() -> Void)?
 
     // MARK: - Dependencies
 
@@ -299,6 +302,9 @@ final class TOSPlayerViewModel: NSObject {
 
         let config = WKWebViewConfiguration()
         config.mediaTypesRequiringUserActionForPlayback = []
+        #if os(macOS)
+        config.preferences.isElementFullscreenEnabled = true
+        #endif
         #if os(iOS)
         // CRITICAL on iOS: without this, YouTube's embed hijacks the native system
         // video player when the user taps play, taking control away from the WKWebView.
@@ -1010,6 +1016,45 @@ final class TOSPlayerViewModel: NSObject {
                     postMsg({type: 'stateChange', state: s});
                 }
             }
+
+            // Bridge YouTube's built-in fullscreen button, video double-click, and 'F' shortcut
+            // to native macOS edge-to-edge Fullscreen.
+            document.addEventListener('click', function(ev) {
+                var t = ev.target;
+                if (!t || !t.closest) return;
+                var fsBtn = t.closest('.ytp-fullscreen-button');
+                if (fsBtn) {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    postMsg({type: 'toggleFullscreen'});
+                }
+            }, true);
+
+            document.addEventListener('dblclick', function(ev) {
+                var t = ev.target;
+                if (t && t.closest && (t.closest('.ytp-chrome-bottom') || t.closest('button') || t.closest('a'))) {
+                    return;
+                }
+                if (document.querySelector('video')) {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    postMsg({type: 'toggleFullscreen'});
+                }
+            }, true);
+
+            document.addEventListener('keydown', function(ev) {
+                var tag = (ev.target && ev.target.tagName) ? ev.target.tagName.toLowerCase() : '';
+                if (tag === 'input' || tag === 'textarea' || (ev.target && ev.target.isContentEditable)) return;
+                if (!ev.metaKey && !ev.ctrlKey && !ev.altKey && (ev.key === 'f' || ev.key === 'F')) {
+                    if (document.querySelector('video')) {
+                        ev.preventDefault();
+                        ev.stopPropagation();
+                        postMsg({type: 'toggleFullscreen'});
+                    }
+                } else if (ev.key === 'Escape') {
+                    postMsg({type: 'exitFullscreen'});
+                }
+            }, true);
 
             setInterval(pollVideo, 250);
         })();

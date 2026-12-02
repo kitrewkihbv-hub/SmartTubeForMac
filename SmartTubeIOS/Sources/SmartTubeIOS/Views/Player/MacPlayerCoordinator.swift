@@ -46,8 +46,40 @@ public final class MacPlayerCoordinator {
     private var lastSettings: AppSettings = AppSettings()
     private var lastAuthToken: String?
     private var lastSAPISID: String?
+    private var enteredNativeFullScreen: Bool = false
+    @ObservationIgnored nonisolated(unsafe) private var windowObservers: [NSObjectProtocol] = []
 
-    public init() {}
+    public init() {
+        let exitNote = NotificationCenter.default.addObserver(
+            forName: Notification.Name("com.smarttube.macExitFullscreen"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.exitTrueFullscreen()
+            }
+        }
+        let fsExitNote = NotificationCenter.default.addObserver(
+            forName: NSWindow.willExitFullScreenNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.isFullWindowCinema else { return }
+                self.enteredNativeFullScreen = false
+                self.isFullWindowCinema = false
+                self.webViewReattachToken &+= 1
+                self.applyCinemaWindowChrome(active: false)
+            }
+        }
+        windowObservers = [exitNote, fsExitNote]
+    }
+
+    deinit {
+        for obs in windowObservers {
+            NotificationCenter.default.removeObserver(obs)
+        }
+    }
 
     // MARK: - Computed Unified Playback Properties
 
@@ -228,7 +260,9 @@ public final class MacPlayerCoordinator {
     /// Docks the active video into the bottom-right Mini-Player (or stops if disabled in Settings).
     public func minimizeOrNavigateAway(settings: AppSettings) {
         guard currentVideo != nil else { return }
-        isFullWindowCinema = false
+        if isFullWindowCinema {
+            exitTrueFullscreen()
+        }
         if settings.autoPiPOnNavigateAway && settings.pipEnabled {
             presentation = .miniPlayer
             if !isPiPActive { togglePiP() }
@@ -239,6 +273,70 @@ public final class MacPlayerCoordinator {
             webViewReattachToken &+= 1
         } else {
             stopAndClose()
+        }
+    }
+
+    // MARK: - True Edge-to-Edge macOS Fullscreen
+
+    public func toggleTrueFullscreen() {
+        if isFullWindowCinema {
+            exitTrueFullscreen()
+        } else {
+            enterTrueFullscreen()
+        }
+    }
+
+    public func enterTrueFullscreen() {
+        guard currentVideo != nil else { return }
+        if isPiPActive {
+            closePiPWindowOnly()
+        }
+        presentation = .watchPage
+        isFullWindowCinema = true
+        webViewReattachToken &+= 1
+        applyCinemaWindowChrome(active: true)
+        if let win = mainAppWindow(), !win.styleMask.contains(.fullScreen) {
+            enteredNativeFullScreen = true
+            win.toggleFullScreen(nil)
+        }
+    }
+
+    public func exitTrueFullscreen() {
+        guard isFullWindowCinema else { return }
+        isFullWindowCinema = false
+        webViewReattachToken &+= 1
+        applyCinemaWindowChrome(active: false)
+        if enteredNativeFullScreen, let win = mainAppWindow(), win.styleMask.contains(.fullScreen) {
+            enteredNativeFullScreen = false
+            win.toggleFullScreen(nil)
+        } else {
+            enteredNativeFullScreen = false
+        }
+    }
+
+    private func mainAppWindow() -> NSWindow? {
+        NSApp.windows.first { !($0 is NSPanel) && $0.canBecomeMain }
+            ?? NSApp.mainWindow
+            ?? NSApp.keyWindow
+    }
+
+    private func applyCinemaWindowChrome(active: Bool) {
+        guard let win = mainAppWindow() else { return }
+        if active {
+            win.toolbar?.isVisible = false
+            win.titleVisibility = .hidden
+            win.titlebarAppearsTransparent = true
+            win.styleMask.insert(.fullSizeContentView)
+            win.standardWindowButton(.closeButton)?.isHidden = true
+            win.standardWindowButton(.miniaturizeButton)?.isHidden = true
+            win.standardWindowButton(.zoomButton)?.isHidden = true
+        } else {
+            win.titlebarAppearsTransparent = false
+            win.titleVisibility = .visible
+            win.toolbar?.isVisible = true
+            win.standardWindowButton(.closeButton)?.isHidden = false
+            win.standardWindowButton(.miniaturizeButton)?.isHidden = false
+            win.standardWindowButton(.zoomButton)?.isHidden = false
         }
     }
 
@@ -473,6 +571,9 @@ public final class MacPlayerCoordinator {
             }
             vm.onPlayPrevious = { [weak self] in
                 self?.playPrevious()
+            }
+            vm.onToggleFullscreen = { [weak self] in
+                self?.toggleTrueFullscreen()
             }
             tosVM = vm
             Task { @MainActor in

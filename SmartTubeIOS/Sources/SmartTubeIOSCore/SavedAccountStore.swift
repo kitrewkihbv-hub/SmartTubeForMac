@@ -113,8 +113,21 @@ public enum SavedAccountStore {
         kcDelete(service: service, key: activeIdKey)
     }
 
-    // MARK: - Keychain Helpers
+    // MARK: - Keychain / macOS Protected Local Store Helpers
 
+    #if os(macOS)
+    private static func kcGet(service: String, key: String) -> Data? {
+        MacLocalVaultStore.getData(service: service, key: key)
+    }
+
+    private static func kcSet(service: String, key: String, data: Data?) {
+        MacLocalVaultStore.setData(service: service, key: key, data: data)
+    }
+
+    private static func kcDelete(service: String, key: String) {
+        MacLocalVaultStore.delete(service: service, key: key)
+    }
+    #else
     private static func kcGet(service: String, key: String) -> Data? {
         let query: [CFString: Any] = [
             kSecClass: kSecClassGenericPassword,
@@ -151,4 +164,75 @@ public enum SavedAccountStore {
         ]
         SecItemDelete(query as CFDictionary)
     }
+    #endif
 }
+
+#if os(macOS)
+/// Owner-only (`0700` dir / `0600` file) Application Support credential store for macOS.
+/// Avoids legacy macOS file-keychain `SecItem*` ACL password prompts on ad-hoc-signed builds
+/// while keeping tokens isolated to the signed-in macOS user account and surviving app updates.
+enum MacLocalVaultStore {
+    private static let lock = NSLock()
+
+    static func getData(service: String, key: String) -> Data? {
+        lock.lock()
+        defer { lock.unlock() }
+        let dict = readServiceMap(service: service)
+        guard let base64 = dict[key] else { return nil }
+        return Data(base64Encoded: base64)
+    }
+
+    static func setData(service: String, key: String, data: Data?) {
+        lock.lock()
+        defer { lock.unlock() }
+        var dict = readServiceMap(service: service)
+        if let data {
+            dict[key] = data.base64EncodedString()
+        } else {
+            dict.removeValue(forKey: key)
+        }
+        writeServiceMap(dict, service: service)
+    }
+
+    static func delete(service: String, key: String) {
+        setData(service: service, key: key, data: nil)
+    }
+
+    private static func vaultFileURL(for service: String) -> URL {
+        let appSupport =
+            FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let dir = appSupport.appendingPathComponent("SmartTube/Vault", isDirectory: true)
+        if !FileManager.default.fileExists(atPath: dir.path) {
+            try? FileManager.default.createDirectory(
+                at: dir,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+        }
+        let safeName = service.map { ch -> Character in
+            (ch.isLetter || ch.isNumber || ch == "." || ch == "-" || ch == "_") ? ch : "_"
+        }
+        return dir.appendingPathComponent("\(String(safeName)).json")
+    }
+
+    private static func readServiceMap(service: String) -> [String: String] {
+        let url = vaultFileURL(for: service)
+        guard let raw = try? Data(contentsOf: url),
+            let decoded = try? JSONDecoder().decode([String: String].self, from: raw)
+        else { return [:] }
+        return decoded
+    }
+
+    private static func writeServiceMap(_ map: [String: String], service: String) {
+        let url = vaultFileURL(for: service)
+        if map.isEmpty {
+            try? FileManager.default.removeItem(at: url)
+            return
+        }
+        guard let encoded = try? JSONEncoder().encode(map) else { return }
+        try? encoded.write(to: url, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+}
+#endif

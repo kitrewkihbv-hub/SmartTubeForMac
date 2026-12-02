@@ -107,21 +107,79 @@ struct MacTopSearchBarView: View {
     @ViewBuilder
     private var leadingNavigationArea: some View {
         if coordinator.presentation == .watchPage, !coordinator.isFullWindowCinema {
-            Button {
-                coordinator.minimizeOrNavigateAway(settings: store.settings)
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "chevron.left")
-                        .font(.caption.weight(.bold))
-                    Text("Browse")
-                        .font(.subheadline.weight(.semibold))
+            HStack(spacing: 8) {
+                Button {
+                    coordinator.minimizeOrNavigateAway(settings: store.settings)
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "chevron.left")
+                            .font(.caption.weight(.bold))
+                        Text("Browse")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 6)
+                    .background(Color.primary.opacity(0.07), in: Capsule())
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                .background(Color.primary.opacity(0.07), in: Capsule())
+                .buttonStyle(.plain)
+                .help("Minimize video and return to browsing")
+
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        coordinator.isTheaterMode.toggle()
+                    }
+                } label: {
+                    Image(systemName: "rectangle.inset.filled")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(coordinator.isTheaterMode ? .white : .primary)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 6)
+                        .background(
+                            coordinator.isTheaterMode
+                                ? store.settings.resolvedAccentColor
+                                : Color.primary.opacity(0.07),
+                            in: Capsule()
+                        )
+                }
+                .buttonStyle(.plain)
+                .help("Toggle Theater Mode")
+
+                Button {
+                    coordinator.toggleTrueFullscreen()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                            .font(.system(size: 11, weight: .bold))
+                        Text("Fullscreen")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Color.primary.opacity(0.07), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("Enter Fullscreen (F)")
+
+                if store.settings.pipEnabled {
+                    Button {
+                        coordinator.togglePiP()
+                    } label: {
+                        Image(systemName: coordinator.isPiPActive ? "pip.exit" : "pip.enter")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(coordinator.isPiPActive ? .white : .primary)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 6)
+                            .background(
+                                coordinator.isPiPActive
+                                    ? store.settings.resolvedAccentColor
+                                    : Color.primary.opacity(0.07),
+                                in: Capsule()
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .help("Picture-in-Picture")
+                }
             }
-            .buttonStyle(.plain)
-            .help("Minimize video and return to browsing")
         } else {
             HStack(spacing: 8) {
                 Image(systemName: selectedDestination.activeIcon)

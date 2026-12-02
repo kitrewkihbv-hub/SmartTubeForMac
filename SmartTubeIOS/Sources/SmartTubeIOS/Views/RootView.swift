@@ -409,56 +409,55 @@ struct MainSidebarView: View {
     }
 
     var body: some View {
-        NavigationSplitView(columnVisibility: $columnVisibility) {
-            modernSidebar
-                .navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 256)
-        } detail: {
-            VStack(spacing: 0) {
-                if !playerCoordinator.isFullWindowCinema {
-                    MacTopSearchBarView(
-                        searchVM: searchVM,
-                        coordinator: playerCoordinator,
-                        selectedDestination: Binding(
-                            get: { selectedDestination },
-                            set: { selectSidebarDestination($0) }
-                        )
-                    )
-                }
-
-                ZStack(alignment: .bottomTrailing) {
-                    Group {
-                        if playerCoordinator.presentation == .watchPage {
-                            MacWatchView(
-                                coordinator: playerCoordinator,
-                                onOpenChannel: { channelId in
-                                    playerCoordinator.minimizeOrNavigateAway(settings: store.settings)
-                                    selectedDestination = .home
-                                    Task { @MainActor in
-                                        try? await Task.sleep(for: .milliseconds(80))
-                                        NotificationCenter.default.post(
-                                            name: .openChannel,
-                                            object: nil,
-                                            userInfo: ["channelId": channelId, "channelTitle": ""]
-                                        )
-                                    }
-                                },
-                                onMinimizeToBrowse: {
-                                    playerCoordinator.minimizeOrNavigateAway(settings: store.settings)
-                                }
+        ZStack {
+            NavigationSplitView(columnVisibility: $columnVisibility) {
+                modernSidebar
+                    .navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 256)
+            } detail: {
+                VStack(spacing: 0) {
+                    if !playerCoordinator.isFullWindowCinema {
+                        MacTopSearchBarView(
+                            searchVM: searchVM,
+                            coordinator: playerCoordinator,
+                            selectedDestination: Binding(
+                                get: { selectedDestination },
+                                set: { selectSidebarDestination($0) }
                             )
-                        } else {
-                            destinationContainer(for: selectedDestination)
+                        )
+                    }
+
+                    ZStack(alignment: .bottomTrailing) {
+                        Group {
+                            if playerCoordinator.presentation == .watchPage,
+                                !playerCoordinator.isFullWindowCinema
+                            {
+                                watchPageView
+                            } else if playerCoordinator.presentation != .watchPage {
+                                destinationContainer(for: selectedDestination)
+                            } else {
+                                Color.black
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(store.settings.surfaceBackground(for: colorScheme))
+
+                        if playerCoordinator.presentation == .miniPlayer {
+                            MacMiniPlayerView(coordinator: playerCoordinator)
+                                .padding(20)
+                                .transition(.move(edge: .bottom).combined(with: .opacity))
                         }
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(store.settings.surfaceBackground(for: colorScheme))
-
-                    if playerCoordinator.presentation == .miniPlayer {
-                        MacMiniPlayerView(coordinator: playerCoordinator)
-                            .padding(20)
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
-                    }
                 }
+            }
+            .opacity(playerCoordinator.isFullWindowCinema ? 0 : 1)
+            .allowsHitTesting(!playerCoordinator.isFullWindowCinema)
+
+            if playerCoordinator.presentation == .watchPage, playerCoordinator.isFullWindowCinema {
+                watchPageView
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color.black)
+                    .ignoresSafeArea()
+                    .zIndex(100)
             }
         }
         .environment(searchVM)
@@ -602,6 +601,27 @@ struct MainSidebarView: View {
                 AccountSwitcherPopoverView()
             }
         }
+    }
+
+    private var watchPageView: some View {
+        MacWatchView(
+            coordinator: playerCoordinator,
+            onOpenChannel: { channelId in
+                playerCoordinator.minimizeOrNavigateAway(settings: store.settings)
+                selectedDestination = .home
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(80))
+                    NotificationCenter.default.post(
+                        name: .openChannel,
+                        object: nil,
+                        userInfo: ["channelId": channelId, "channelTitle": ""]
+                    )
+                }
+            },
+            onMinimizeToBrowse: {
+                playerCoordinator.minimizeOrNavigateAway(settings: store.settings)
+            }
+        )
     }
 
     private func selectSidebarDestination(_ destination: MacSidebarDestination) {

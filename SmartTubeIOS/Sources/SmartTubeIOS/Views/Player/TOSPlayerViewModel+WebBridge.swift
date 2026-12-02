@@ -148,6 +148,14 @@ extension TOSPlayerViewModel {
                 "[ytCallback] 🔇 muteChange \(wasMuted, privacy: .public)→\(nowMuted, privacy: .public) at t=\(muteT, format: .fixed(precision: 2))s"
             )
 
+        case "toggleFullscreen":
+            onToggleFullscreen?()
+
+        case "exitFullscreen":
+            #if os(macOS)
+            NotificationCenter.default.post(name: Notification.Name("com.smarttube.macExitFullscreen"), object: nil)
+            #endif
+
         case "pageHidden":
             tosLog.notice("[ytCallback] 📴 page hidden (app backgrounded)")
             CFNotificationCenterPostNotification(
