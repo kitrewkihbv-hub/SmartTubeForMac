@@ -121,7 +121,7 @@ struct MacWatchView: View {
         return HStack(alignment: .top, spacing: 20) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    videoPlayerStage(cornerRadius: store.settings.resolvedCornerRadius + 2)
+                    videoPlayerStage(cornerRadius: store.settings.resolvedCornerRadius)
                         .aspectRatio(16.0 / 9.0, contentMode: .fit)
                     watchPrimaryMetadataSection
                     descriptionAndChaptersCard
@@ -280,6 +280,8 @@ struct MacWatchView: View {
         let showAmbient = store.settings.ambientModeEnabled
             && !coordinator.isFullWindowCinema
             && !coordinator.isTheaterMode
+        let pageSurfaceColor = store.settings.surfaceBackground(for: colorScheme)
+            ?? Color(nsColor: .windowBackgroundColor)
 
         ZStack {
             Color.black
@@ -349,32 +351,44 @@ struct MacWatchView: View {
                     }
                 }
             }
+
+            if cornerRadius > 0 && !coordinator.isFullWindowCinema && !coordinator.isTheaterMode {
+                PlayerCornerBezelShape(cornerRadius: cornerRadius)
+                    .fill(pageSurfaceColor, style: FillStyle(eoFill: true))
+                    .allowsHitTesting(false)
+            }
         }
         // IMPORTANT: Do NOT wrap WKWebView / AVPlayerLayer in SwiftUI .clipShape(...)!
         // Offscreen alpha-masking on macOS WindowServer blanks WebKit's cross-process
         // GPU <video> IOSurface plane to solid black in Fullscreen and PiP.
         .background {
-            if showAmbient, let thumb = ambientThumb {
-                GeometryReader { geo in
-                    AsyncImage(url: thumb) { phase in
-                        if case .success(let img) = phase {
-                            img.resizable()
-                                .scaledToFill()
-                                .frame(width: geo.size.width, height: geo.size.height)
-                                .blur(radius: 44)
-                                .opacity(colorScheme == .dark ? 0.45 : 0.22)
+            ZStack {
+                if cornerRadius > 0 {
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .fill(Color.black)
+                        .shadow(color: .black.opacity(0.28), radius: 18, y: 8)
+                }
+                if showAmbient, let thumb = ambientThumb {
+                    GeometryReader { geo in
+                        AsyncImage(url: thumb) { phase in
+                            if case .success(let img) = phase {
+                                img.resizable()
+                                    .scaledToFill()
+                                    .frame(width: geo.size.width, height: geo.size.height)
+                                    .blur(radius: 44)
+                                    .opacity(colorScheme == .dark ? 0.45 : 0.22)
+                            }
                         }
                     }
                 }
-                .allowsHitTesting(false)
             }
+            .allowsHitTesting(false)
         }
         .overlay(
-            Rectangle()
-                .strokeBorder(.white.opacity(cornerRadius > 0 ? 0.10 : 0), lineWidth: 1)
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .strokeBorder(.white.opacity(cornerRadius > 0 ? 0.12 : 0), lineWidth: 1)
                 .allowsHitTesting(false)
         )
-        .shadow(color: .black.opacity(cornerRadius > 0 ? 0.28 : 0), radius: 18, y: 8)
         .onChange(of: coordinator.tosVM?.playerError) { _, error in
             if let error, error.isFatal {
                 coordinator.fallbackToStandardEngineIfNeeded()
@@ -425,21 +439,12 @@ struct MacWatchView: View {
                         ? "YouTube Channel"
                         : coordinator.displayChannelTitle
                     HStack(spacing: 10) {
-                        AsyncImage(url: coordinator.watchDetails?.channelAvatarURL) { phase in
-                            if case .success(let image) = phase {
-                                image.resizable().scaledToFill()
-                            } else {
-                                Circle()
-                                    .fill(store.settings.resolvedAccentColor.opacity(0.2))
-                                    .overlay(
-                                        Text(String(chName.prefix(1)).uppercased())
-                                            .font(.subheadline.weight(.bold))
-                                            .foregroundStyle(store.settings.resolvedAccentColor)
-                                    )
-                            }
-                        }
-                        .frame(width: 40, height: 40)
-                        .clipShape(Circle())
+                        ChannelAvatarView(
+                            channelId: coordinator.displayChannelId,
+                            channelTitle: chName,
+                            avatarURL: coordinator.watchDetails?.channelAvatarURL ?? coordinator.currentVideo?.channelAvatarURL,
+                            size: 40
+                        )
 
                         VStack(alignment: .leading, spacing: 2) {
                             Text(chName)

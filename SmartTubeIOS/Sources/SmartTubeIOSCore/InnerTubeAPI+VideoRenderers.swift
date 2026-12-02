@@ -796,12 +796,32 @@ extension InnerTubeAPI {
             return text["content"] as? String ?? extractText(text) ?? ""
         }()
 
+        // Extract channel avatar + fallback channelId from lockupMetadataViewModel.image.decoratedAvatarViewModel
+        let lockupImageDict = lockupMeta?["image"] as? [String: Any]
+        let decoratedAvatar = lockupImageDict?["decoratedAvatarViewModel"] as? [String: Any]
+        let avatarBrowseId: String? = {
+            let nav = (((decoratedAvatar?["rendererContext"] as? [String: Any])?["commandContext"] as? [String: Any])?[
+                "onTap"
+            ] as? [String: Any])?["innertubeCommand"] as? [String: Any]
+            return (nav?["browseEndpoint"] as? [String: Any])?["browseId"] as? String
+        }()
+        let lockupAvatarURL: URL? = {
+            let avatarVM =
+                ((decoratedAvatar?["avatar"] as? [String: Any])?["avatarViewModel"] as? [String: Any])
+                ?? (lockupImageDict?["avatarViewModel"] as? [String: Any])
+            let sources = ((avatarVM?["image"] as? [String: Any])?["sources"] as? [[String: Any]])
+            if let raw = sources?.last?["url"] as? String {
+                return ChannelAvatarStore.normalizeURL(raw)
+            }
+            return nil
+        }()
+
         // channelId: watchEndpoint.channelId (primary) or reelWatchEndpoint.channelId or
-        // lockupMetadataViewModel.metadata.contentMetadataViewModel.metadataRows[].metadataParts[]
-        //   .text.commandRuns[].onTap.innertubeCommand.browseEndpoint.browseId (fallback)
+        // decoratedAvatarViewModel browseId or metadataRows browseId fallback
         let channelId: String? =
             (watchEndpoint?["channelId"] as? String)
             ?? (reelEndpoint?["channelId"] as? String)
+            ?? avatarBrowseId
             ?? {
                 for row in metaRows {
                     guard let parts = row["metadataParts"] as? [[String: Any]] else { continue }
@@ -812,7 +832,7 @@ extension InnerTubeAPI {
                         for run in commandRuns {
                             guard let cmd = (run["onTap"] as? [String: Any])?["innertubeCommand"] as? [String: Any],
                                 let browseId = (cmd["browseEndpoint"] as? [String: Any])?["browseId"] as? String,
-                                browseId.hasPrefix("UC")
+                                browseId.hasPrefix("UC") || browseId.hasPrefix("@")
                             else { continue }
                             return browseId
                         }
@@ -872,6 +892,7 @@ extension InnerTubeAPI {
 
         return Video(
             id: videoId, title: title, channelTitle: channelTitle, channelId: channelId,
+            channelAvatarURL: lockupAvatarURL,
             thumbnailURL: thumbURL, duration: nil,
             viewCount: {
                 // BUG-011 fix: extract viewCount from contentMetadataViewModel metadataRows.
@@ -968,6 +989,28 @@ extension InnerTubeAPI {
 
         let thumbnails = (r["thumbnail"] as? [String: Any])?["thumbnails"] as? [[String: Any]]
         let thumbURL = thumbnails?.last.flatMap { $0["url"] as? String }.flatMap { URL(string: $0) }
+
+        let channelAvatarURL: URL? = {
+            if let supported = r["channelThumbnailSupportedRenderers"] as? [String: Any],
+                let withLink = supported["channelThumbnailWithLinkRenderer"] as? [String: Any],
+                let thumbs = (withLink["thumbnail"] as? [String: Any])?["thumbnails"] as? [[String: Any]],
+                let raw = thumbs.last?["url"] as? String
+            {
+                return ChannelAvatarStore.normalizeURL(raw)
+            }
+            if let thumbs = (r["channelThumbnail"] as? [String: Any])?["thumbnails"] as? [[String: Any]],
+                let raw = thumbs.last?["url"] as? String
+            {
+                return ChannelAvatarStore.normalizeURL(raw)
+            }
+            if let owner = (r["owner"] as? [String: Any])?["videoOwnerRenderer"] as? [String: Any],
+                let thumbs = (owner["thumbnail"] as? [String: Any])?["thumbnails"] as? [[String: Any]],
+                let raw = thumbs.last?["url"] as? String
+            {
+                return ChannelAvatarStore.normalizeURL(raw)
+            }
+            return nil
+        }()
 
         // duration: lengthText (videoRenderer) or thumbnailOverlays[N].thumbnailOverlayTimeStatusRenderer.text (gridVideoRenderer)
         let lengthText: String? =
@@ -1087,6 +1130,7 @@ extension InnerTubeAPI {
             title: title,
             channelTitle: channelTitle,
             channelId: channelId,
+            channelAvatarURL: channelAvatarURL,
             thumbnailURL: thumbURL,
             duration: duration,
             viewCount: viewCount,

@@ -57,11 +57,19 @@ struct MacWatchRightPanelView: View {
         }
         .background(
             store.settings.elevatedCardBackground(for: colorScheme),
-            in: RoundedRectangle(cornerRadius: store.settings.resolvedCornerRadius + 2)
+            in: RoundedRectangle(
+                cornerRadius: store.settings.resolvedCornerRadius == 0
+                    ? 0 : store.settings.resolvedCornerRadius + 2,
+                style: .continuous
+            )
         )
         .overlay(
-            RoundedRectangle(cornerRadius: store.settings.resolvedCornerRadius + 2)
-                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+            RoundedRectangle(
+                cornerRadius: store.settings.resolvedCornerRadius == 0
+                    ? 0 : store.settings.resolvedCornerRadius + 2,
+                style: .continuous
+            )
+            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
         )
         .onChange(of: coordinator.watchDetails?.isLive) { _, isLive in
             if isLive == true && store.settings.showLiveChatPanel {
@@ -446,7 +454,8 @@ struct MacWatchRightPanelView: View {
                         ForEach(filteredVideos) { item in
                             WatchCompactVideoRow(
                                 video: item,
-                                cornerRadius: max(6, store.settings.resolvedCornerRadius - 2),
+                                cornerRadius: store.settings.resolvedCornerRadius == 0
+                                    ? 0 : max(6, store.settings.resolvedCornerRadius - 2),
                                 onSelect: { onSelectRelated(item) },
                                 onQueue: { coordinator.addToQueue(item) }
                             )
@@ -517,7 +526,8 @@ struct MacWatchRightPanelView: View {
                             HStack(spacing: 8) {
                                 WatchCompactVideoRow(
                                     video: queued,
-                                    cornerRadius: 8,
+                                    cornerRadius: store.settings.resolvedCornerRadius == 0
+                                        ? 0 : max(6, store.settings.resolvedCornerRadius - 2),
                                     onSelect: { onSelectRelated(queued) },
                                     onQueue: nil
                                 )

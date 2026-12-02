@@ -20,6 +20,22 @@ struct MacMiniPlayerView: View {
             : Color(red: 0.94, green: 0.94, blue: 0.96)
     }
 
+    private var videoCornerRadius: CGFloat {
+        switch store.settings.cardCornerStyle {
+        case .sharp: return 0
+        case .rounded: return 12
+        case .extraRounded: return 20
+        }
+    }
+
+    private var outerCardRadius: CGFloat {
+        switch store.settings.cardCornerStyle {
+        case .sharp: return 4
+        case .rounded: return 18
+        case .extraRounded: return 26
+        }
+    }
+
     var body: some View {
         VStack(spacing: 4) {
             ZStack {
@@ -105,14 +121,24 @@ struct MacMiniPlayerView: View {
                 // Visually rounds the 4 corners of the video frame using an opaque inverse
                 // bezel in the dock card color — NEVER applies SwiftUI .clipShape offscreen
                 // alpha masking to WKWebView, so hardware <video> IOSurface stays 100% live!
-                MiniPlayerCornerMaskShape(cornerRadius: 12)
-                    .fill(dockCardColor, style: FillStyle(eoFill: true))
-                    .allowsHitTesting(false)
+                if videoCornerRadius > 0 {
+                    PlayerCornerBezelShape(cornerRadius: videoCornerRadius)
+                        .fill(dockCardColor, style: FillStyle(eoFill: true))
+                        .allowsHitTesting(false)
+                }
             }
             .frame(width: 352, height: 198)
 
             // Bottom metadata + transport strip
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
+                if !store.settings.hideChannelAvatarInFeed {
+                    ChannelAvatarView(
+                        channelId: coordinator.displayChannelId,
+                        channelTitle: coordinator.displayChannelTitle,
+                        avatarURL: coordinator.watchDetails?.channelAvatarURL ?? coordinator.currentVideo?.channelAvatarURL,
+                        size: 24
+                    )
+                }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(coordinator.displayTitle)
                         .font(.caption.weight(.semibold))
@@ -162,11 +188,11 @@ struct MacMiniPlayerView: View {
         }
         .padding(7)
         .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
+            RoundedRectangle(cornerRadius: outerCardRadius, style: .continuous)
                 .fill(dockCardColor)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
+            RoundedRectangle(cornerRadius: outerCardRadius, style: .continuous)
                 .strokeBorder(Color.primary.opacity(0.14), lineWidth: 1)
                 .allowsHitTesting(false)
         )
@@ -180,7 +206,9 @@ struct MacMiniPlayerView: View {
 }
 
 /// Even-odd inverse rounded-rect path that paints ONLY the four tiny outer corner wedges.
-private struct MiniPlayerCornerMaskShape: Shape {
+/// Shared by `MacMiniPlayerView` and `MacWatchView` so `Card Corner Style` rounds video
+/// players without ever applying SwiftUI `.clipShape` offscreen alpha masking to `WKWebView`.
+struct PlayerCornerBezelShape: Shape {
     let cornerRadius: CGFloat
 
     func path(in rect: CGRect) -> Path {

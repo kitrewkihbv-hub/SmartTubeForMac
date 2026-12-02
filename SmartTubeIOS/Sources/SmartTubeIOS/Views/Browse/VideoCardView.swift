@@ -502,19 +502,17 @@ public struct VideoCardView: View {
                 }
 
             HStack(alignment: .top, spacing: 10) {
-                #if os(macOS)
-                if !store.settings.hideChannelAvatarInFeed && !video.channelTitle.isEmpty {
-                    Circle()
-                        .fill(store.settings.resolvedAccentColor.opacity(0.18))
-                        .frame(width: 30, height: 30)
-                        .overlay(
-                            Text(String(video.channelTitle.prefix(1)).uppercased())
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(store.settings.resolvedAccentColor)
-                        )
-                        .padding(.top, 2)
+                if !store.settings.hideChannelAvatarInFeed
+                    && (!video.channelTitle.isEmpty || video.channelAvatarURL != nil || video.channelId != nil)
+                {
+                    ChannelAvatarView(
+                        channelId: video.channelId,
+                        channelTitle: video.channelTitle,
+                        avatarURL: video.channelAvatarURL,
+                        size: 32
+                    )
+                    .padding(.top, 2)
                 }
-                #endif
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(displayTitle)
@@ -573,7 +571,13 @@ public struct VideoCardView: View {
                         watchProgressBar(progress)
                     }
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .clipShape(
+                    RoundedRectangle(
+                        cornerRadius: store.settings.resolvedCornerRadius == 0
+                            ? 0 : max(6, store.settings.resolvedCornerRadius * 0.7),
+                        style: .continuous
+                    )
+                )
                 .overlay(alignment: .bottomTrailing) {
                     let dur = video.formattedDuration
                     if !dur.isEmpty { durationBadge(dur) }
@@ -584,30 +588,44 @@ public struct VideoCardView: View {
                 .overlay(alignment: .topTrailing) {
                     if WatchLaterMembershipStore.shared.contains(video.id) { watchLaterSavedBadge }
                 }
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text(displayTitle)
                     .font(.subheadline)
                     .lineLimit(2)
                     .accessibilityIdentifier("video.card.title")
-                #if os(macOS)
-                Text(video.channelTitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .accessibilityIdentifier("video.card.channelName")
-                #else
-                Text(video.channelTitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .onTapGesture {
-                        guard let channelId = video.channelId, !channelId.isEmpty else { return }
-                        NotificationCenter.default.post(
-                            name: .openChannel,
-                            object: nil,
-                            userInfo: ["channelId": channelId, "channelTitle": video.channelTitle]
+                HStack(spacing: 6) {
+                    if !store.settings.hideChannelAvatarInFeed
+                        && (!video.channelTitle.isEmpty || video.channelAvatarURL != nil || video.channelId != nil)
+                    {
+                        ChannelAvatarView(
+                            channelId: video.channelId,
+                            channelTitle: video.channelTitle,
+                            avatarURL: video.channelAvatarURL,
+                            size: 18
                         )
                     }
-                    .accessibilityIdentifier("video.card.channelName")
-                #endif
+                    #if os(macOS)
+                    Text(video.channelTitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .accessibilityIdentifier("video.card.channelName")
+                    #else
+                    Text(video.channelTitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .onTapGesture {
+                            guard let channelId = video.channelId, !channelId.isEmpty else { return }
+                            NotificationCenter.default.post(
+                                name: .openChannel,
+                                object: nil,
+                                userInfo: ["channelId": channelId, "channelTitle": video.channelTitle]
+                            )
+                        }
+                        .accessibilityIdentifier("video.card.channelName")
+                    #endif
+                }
                 let vc = video.formattedViewCount
                 if !vc.isEmpty {
                     Text(vc)

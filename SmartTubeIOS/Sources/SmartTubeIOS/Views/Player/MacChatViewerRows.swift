@@ -128,10 +128,20 @@ struct WatchCompactVideoRow: View {
                         .foregroundStyle(.primary)
 
                         if !video.channelTitle.isEmpty {
-                            Text(video.channelTitle)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
+                            HStack(spacing: 6) {
+                                if !store.settings.hideChannelAvatarInFeed {
+                                    ChannelAvatarView(
+                                        channelId: video.channelId,
+                                        channelTitle: video.channelTitle,
+                                        avatarURL: video.channelAvatarURL,
+                                        size: 18
+                                    )
+                                }
+                                Text(video.channelTitle)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
                         }
 
                         HStack(spacing: 4) {
