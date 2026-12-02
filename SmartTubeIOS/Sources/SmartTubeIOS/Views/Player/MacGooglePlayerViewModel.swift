@@ -173,7 +173,7 @@ public final class MacGooglePlayerViewModel: NSObject {
         let api = self.api
         Task {
             if next == .like {
-                try? await api.likeVideo(videoId: vid)
+                try? await api.like(videoId: vid)
             } else {
                 try? await api.removeLike(videoId: vid)
             }
@@ -187,7 +187,7 @@ public final class MacGooglePlayerViewModel: NSObject {
         let api = self.api
         Task {
             if next == .dislike {
-                try? await api.dislikeVideo(videoId: vid)
+                try? await api.dislike(videoId: vid)
             } else {
                 try? await api.removeLike(videoId: vid)
             }

@@ -117,7 +117,7 @@ struct DownloadsView: View {
                             MacDownloadedVideoCard(
                                 entry: entry,
                                 accentColor: store.settings.resolvedAccentColor,
-                                cornerRadius: store.settings.cardCornerStyle.videoCardRadius,
+                                cornerRadius: CGFloat(store.settings.cardCornerStyle.radius),
                                 onPlay: {
                                     playOffline(entry)
                                 },
