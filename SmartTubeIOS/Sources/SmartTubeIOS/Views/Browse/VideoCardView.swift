@@ -168,10 +168,11 @@ public struct VideoCardView: View {
                         api: api,
                         settings: store.settings,
                         authToken: authService.accessToken,
-                        sapisid: authService.sapisid
+                        sapisid: authService.sapisid,
+                        forceBuiltIn: true
                     )
                 } label: {
-                    Label("Play Video", systemImage: "play.fill")
+                    Label("Play in SmartTube", systemImage: "play.fill")
                 }
                 if store.settings.pipEnabled {
                     Button {
@@ -180,7 +181,8 @@ public struct VideoCardView: View {
                             api: api,
                             settings: store.settings,
                             authToken: authService.accessToken,
-                            sapisid: authService.sapisid
+                            sapisid: authService.sapisid,
+                            forceBuiltIn: true
                         )
                         if !macPlayerCoordinator.isPiPActive {
                             macPlayerCoordinator.togglePiP()
@@ -188,6 +190,18 @@ public struct VideoCardView: View {
                         macPlayerCoordinator.minimizeOrNavigateAway(settings: store.settings)
                     } label: {
                         Label("Play in Picture-in-Picture", systemImage: "pip.enter")
+                    }
+                }
+                Menu("Open in External Player") {
+                    ForEach(
+                        AppSettings.MacExternalPlayer.allCases.filter { $0 != .builtIn },
+                        id: \.self
+                    ) { target in
+                        Button {
+                            _ = MacPlayerCoordinator.openInExternalPlayer(target, videoId: video.id)
+                        } label: {
+                            Label(target.rawValue, systemImage: "arrow.up.forward.app")
+                        }
                     }
                 }
             }

@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import AVFoundation
 import Foundation
 import Observation
 import SmartTubeIOSCore
@@ -59,6 +60,23 @@ public final class MacPlayerCoordinator {
                 self?.exitTrueFullscreen()
             }
         }
+        let fsEnterNote = NotificationCenter.default.addObserver(
+            forName: NSWindow.didEnterFullScreenNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.currentVideo != nil,
+                    self.mainAppWindow()?.styleMask.contains(.fullScreen) == true
+                else { return }
+                if !self.isFullWindowCinema {
+                    self.enteredNativeFullScreen = true
+                    self.presentation = .watchPage
+                    self.isFullWindowCinema = true
+                }
+                self.applyCinemaWindowChrome(active: true)
+            }
+        }
         let fsExitNote = NotificationCenter.default.addObserver(
             forName: NSWindow.willExitFullScreenNotification,
             object: nil,
@@ -72,7 +90,7 @@ public final class MacPlayerCoordinator {
                 self.applyCinemaWindowChrome(active: false)
             }
         }
-        windowObservers = [exitNote, fsExitNote]
+        windowObservers = [exitNote, fsEnterNote, fsExitNote]
     }
 
     deinit {
@@ -175,6 +193,10 @@ public final class MacPlayerCoordinator {
         !relatedVideos.isEmpty || !queueVideos.isEmpty
     }
 
+    public var videoGravityForCurrentSettings: AVLayerVideoGravity {
+        lastSettings.videoGravityMode.avGravity
+    }
+
     // MARK: - Open & Lifecycle
 
     public func open(
@@ -183,12 +205,21 @@ public final class MacPlayerCoordinator {
         settings: AppSettings,
         authToken: String?,
         sapisid: String?,
-        pushHistory: Bool = true
+        pushHistory: Bool = true,
+        forceBuiltIn: Bool = false
     ) {
         lastAPI = api
         lastSettings = settings
         lastAuthToken = authToken
         lastSAPISID = sapisid
+
+        if !forceBuiltIn && settings.macExternalPlayer != .builtIn {
+            if isActivelyPlaying {
+                togglePlayPause()
+            }
+            _ = Self.openInExternalPlayer(settings.macExternalPlayer, videoId: video.id, timestamp: 0)
+            return
+        }
 
         if currentVideo?.id == video.id, tosVM != nil || avVM != nil {
             if isPiPActive {
@@ -251,6 +282,111 @@ public final class MacPlayerCoordinator {
         )
     }
 
+    /// Keeps coordinator settings in sync with SettingsStore and live-switches engines if changed.
+    public func syncSettings(_ settings: AppSettings) {
+        let engineChanged = settings.useTOSPlayerOnMac != isUsingTOSPlayer
+        lastSettings = settings
+        tosVM?.updateSettings(settings)
+        avVM?.updateSettings(settings)
+        if engineChanged, currentVideo != nil {
+            switchEngine(useTOS: settings.useTOSPlayerOnMac)
+        }
+    }
+
+    /// Pauses built-in playback and hands the active video off to an external macOS media player.
+    @discardableResult
+    public func handOffCurrentVideo(to externalPlayer: AppSettings.MacExternalPlayer) -> Bool {
+        guard let video = currentVideo else { return false }
+        let resumeAt = currentPlaybackTime
+        if isActivelyPlaying {
+            togglePlayPause()
+        }
+        return Self.openInExternalPlayer(externalPlayer, videoId: video.id, timestamp: resumeAt)
+    }
+
+    /// Opens a YouTube video in an external macOS media player (IINA, VLC, mpv, or Default Browser).
+    @discardableResult
+    public static func openInExternalPlayer(
+        _ target: AppSettings.MacExternalPlayer,
+        videoId: String,
+        timestamp: Double = 0
+    ) -> Bool {
+        let secs = max(0, Int(timestamp.rounded()))
+        let watchURLString = secs > 2
+            ? "https://www.youtube.com/watch?v=\(videoId)&t=\(secs)s"
+            : "https://www.youtube.com/watch?v=\(videoId)"
+        guard let watchURL = URL(string: watchURLString) else { return false }
+        let encodedWatch = watchURLString.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed)
+            ?? watchURLString
+
+        switch target {
+        case .builtIn:
+            return false
+
+        case .iina:
+            if let schemeURL = URL(string: "iina://weblink?url=\(encodedWatch)"),
+                NSWorkspace.shared.urlForApplication(toOpen: schemeURL) != nil
+            {
+                return NSWorkspace.shared.open(schemeURL)
+            }
+            for appPath in ["/Applications/IINA.app", NSHomeDirectory() + "/Applications/IINA.app"]
+            where FileManager.default.fileExists(atPath: appPath) {
+                NSWorkspace.shared.open(
+                    [watchURL],
+                    withApplicationAt: URL(fileURLWithPath: appPath),
+                    configuration: NSWorkspace.OpenConfiguration()
+                )
+                return true
+            }
+            return NSWorkspace.shared.open(watchURL)
+
+        case .vlc:
+            for appPath in ["/Applications/VLC.app", NSHomeDirectory() + "/Applications/VLC.app"]
+            where FileManager.default.fileExists(atPath: appPath) {
+                NSWorkspace.shared.open(
+                    [watchURL],
+                    withApplicationAt: URL(fileURLWithPath: appPath),
+                    configuration: NSWorkspace.OpenConfiguration()
+                )
+                return true
+            }
+            if let schemeURL = URL(string: "vlc://\(watchURLString)"),
+                NSWorkspace.shared.urlForApplication(toOpen: schemeURL) != nil
+            {
+                return NSWorkspace.shared.open(schemeURL)
+            }
+            return NSWorkspace.shared.open(watchURL)
+
+        case .mpv:
+            for appPath in ["/Applications/mpv.app", NSHomeDirectory() + "/Applications/mpv.app"]
+            where FileManager.default.fileExists(atPath: appPath) {
+                NSWorkspace.shared.open(
+                    [watchURL],
+                    withApplicationAt: URL(fileURLWithPath: appPath),
+                    configuration: NSWorkspace.OpenConfiguration()
+                )
+                return true
+            }
+            for binPath in ["/opt/homebrew/bin/mpv", "/usr/local/bin/mpv"]
+            where FileManager.default.isExecutableFile(atPath: binPath) {
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: binPath)
+                proc.arguments = secs > 2 ? ["--start=+\(secs)", watchURLString] : [watchURLString]
+                try? proc.run()
+                return true
+            }
+            if let schemeURL = URL(string: "mpv://\(encodedWatch)"),
+                NSWorkspace.shared.urlForApplication(toOpen: schemeURL) != nil
+            {
+                return NSWorkspace.shared.open(schemeURL)
+            }
+            return NSWorkspace.shared.open(watchURL)
+
+        case .browser:
+            return NSWorkspace.shared.open(watchURL)
+        }
+    }
+
     /// Triggered when the TOS IFrame hits a fatal embed error (101/150/153).
     public func fallbackToStandardEngineIfNeeded() {
         guard isUsingTOSPlayer else { return }
@@ -293,24 +429,29 @@ public final class MacPlayerCoordinator {
         }
         presentation = .watchPage
         isFullWindowCinema = true
-        webViewReattachToken &+= 1
         applyCinemaWindowChrome(active: true)
-        if let win = mainAppWindow(), !win.styleMask.contains(.fullScreen) {
-            enteredNativeFullScreen = true
-            win.toggleFullScreen(nil)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [weak self] in
+            guard let self, self.isFullWindowCinema else { return }
+            if let win = self.mainAppWindow(), !win.styleMask.contains(.fullScreen) {
+                self.enteredNativeFullScreen = true
+                win.toggleFullScreen(nil)
+            }
+            self.webViewReattachToken &+= 1
         }
     }
 
     public func exitTrueFullscreen() {
         guard isFullWindowCinema else { return }
         isFullWindowCinema = false
-        webViewReattachToken &+= 1
         applyCinemaWindowChrome(active: false)
         if enteredNativeFullScreen, let win = mainAppWindow(), win.styleMask.contains(.fullScreen) {
             enteredNativeFullScreen = false
             win.toggleFullScreen(nil)
         } else {
             enteredNativeFullScreen = false
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            self?.webViewReattachToken &+= 1
         }
     }
 
@@ -375,20 +516,32 @@ public final class MacPlayerCoordinator {
         guard currentVideo != nil else { return }
         if isPiPActive {
             closePiPWindowOnly()
-            webViewReattachToken &+= 1
+            DispatchQueue.main.async { [weak self] in
+                self?.webViewReattachToken &+= 1
+            }
         } else {
+            if isFullWindowCinema {
+                exitTrueFullscreen()
+            }
             let controller = pipController ?? MacPiPWindowController(coordinator: self)
             pipController = controller
+            // Flip isPiPActive first so Watch Page / Mini-Player unmounts its host view
+            // before the opaque PiP NSPanel claims the shared WKWebView on the next tick.
             isPiPActive = true
-            webViewReattachToken &+= 1
-            controller.show()
+            DispatchQueue.main.async { [weak self, weak controller] in
+                guard let self, self.isPiPActive else { return }
+                controller?.show()
+                self.webViewReattachToken &+= 1
+            }
         }
     }
 
     func restoreFromPiPToWatchPage() {
         closePiPWindowOnly()
         presentation = .watchPage
-        webViewReattachToken &+= 1
+        DispatchQueue.main.async { [weak self] in
+            self?.webViewReattachToken &+= 1
+        }
         NSApplication.shared.activate(ignoringOtherApps: true)
     }
 
@@ -396,13 +549,15 @@ public final class MacPlayerCoordinator {
         guard isPiPActive else { return }
         isPiPActive = false
         pipController = nil
-        webViewReattachToken &+= 1
+        DispatchQueue.main.async { [weak self] in
+            self?.webViewReattachToken &+= 1
+        }
     }
 
     private func closePiPWindowOnly() {
-        isPiPActive = false
         pipController?.close()
         pipController = nil
+        isPiPActive = false
     }
 
     // MARK: - Transport & Social Actions

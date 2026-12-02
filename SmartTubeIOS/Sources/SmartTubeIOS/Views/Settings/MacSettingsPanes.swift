@@ -14,6 +14,7 @@ struct MacSettingsPaneContent: View {
     @Environment(\.colorScheme) var colorScheme
 
     @State var hexDraft: String = ""
+    @State var poTokenURLDraft: String = ""
     @State var backupStatusMessage: String?
 
     var body: some View {
@@ -43,6 +44,7 @@ struct MacSettingsPaneContent: View {
         }
         .onAppear {
             hexDraft = store.settings.customAccentHex
+            poTokenURLDraft = store.settings.poTokenServiceURL?.absoluteString ?? ""
         }
     }
 
@@ -210,6 +212,20 @@ struct MacSettingsPaneContent: View {
                         }
                         .frame(width: 190)
                     }
+                    LabeledContent("Narrow Window Columns") {
+                        Picker("Columns (Portrait)", selection: $store.settings.gridColumnsPortrait) {
+                            ForEach(AppSettings.availableGridColumnCounts, id: \.self) { Text("\($0)").tag($0) }
+                        }
+                        .frame(width: 120)
+                        .accessibilityIdentifier("settings.gridColumnsPortraitPicker")
+                    }
+                    LabeledContent("Wide Window Columns") {
+                        Picker("Columns (Landscape)", selection: $store.settings.gridColumnsLandscape) {
+                            ForEach(AppSettings.availableGridColumnCounts, id: \.self) { Text("\($0)").tag($0) }
+                        }
+                        .frame(width: 120)
+                        .accessibilityIdentifier("settings.gridColumnsLandscapePicker")
+                    }
                 }
                 Toggle("Smooth Card Hover Elevation", isOn: $store.settings.cardHoverEffectsEnabled)
                 LabeledContent("Card Corner Style") {
@@ -232,8 +248,29 @@ struct MacSettingsPaneContent: View {
                     .labelsHidden()
                     .frame(width: 240)
                 }
-                Toggle("High-Resolution 1080p Thumbnails", isOn: $store.settings.highResThumbnails)
-                Toggle("Compact List Thumbnails", isOn: $store.settings.compactThumbnails)
+                LabeledContent("Thumbnail Style") {
+                    Picker(
+                        "Thumbnails",
+                        selection: Binding<Int>(
+                            get: {
+                                if store.settings.compactThumbnails { return 2 }
+                                return store.settings.highResThumbnails ? 1 : 0
+                            },
+                            set: { mode in
+                                store.settings.compactThumbnails = (mode == 2)
+                                store.settings.highResThumbnails = (mode == 1)
+                            }
+                        )
+                    ) {
+                        Text("Standard").tag(0)
+                        Text("High Resolution").tag(1)
+                        Text("Compact").tag(2)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 260)
+                    .accessibilityIdentifier("settings.thumbnailStylePicker")
+                }
             }
         }
     }
@@ -250,6 +287,7 @@ struct MacSettingsPaneContent: View {
                     .accessibilityIdentifier("settings.hideLiveShortsToggle")
                 Toggle("Hide Upcoming Video Premieres", isOn: $store.settings.hideVideoPremieres)
                     .accessibilityIdentifier("settings.hideVideoPremieresToggle")
+                Toggle("Hide Mixes & Radio Playlists in Feeds", isOn: $store.settings.hideMixesAndPlaylists)
                 Toggle("Hide Watched Videos", isOn: $store.settings.hideWatchedVideos)
                     .accessibilityIdentifier("settings.hideWatchedVideosToggle")
                 if store.settings.hideWatchedVideos {
@@ -297,6 +335,25 @@ struct MacSettingsPaneContent: View {
                     )
                 }
             }
+            if !store.settings.blockedChannels.isEmpty {
+                settingsCard("Blocked Channels (\(store.settings.blockedChannels.count))") {
+                    ForEach(
+                        store.settings.blockedChannels.sorted(by: { $0.value < $1.value }),
+                        id: \.key
+                    ) { channelId, channelTitle in
+                        HStack {
+                            Text(channelTitle.isEmpty ? channelId : channelTitle)
+                                .font(.subheadline)
+                            Spacer()
+                            Button("Unblock") {
+                                store.settings.blockedChannels.removeValue(forKey: channelId)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -333,6 +390,83 @@ struct MacSettingsPaneContent: View {
     private var playerAndPiPPane: some View {
         @Bindable var store = store
         return VStack(alignment: .leading, spacing: 16) {
+            settingsCard("Player Engine & External Player Changer") {
+                LabeledContent("Built-In Player Engine") {
+                    Picker("Built-In Player Engine", selection: $store.settings.useTOSPlayerOnMac) {
+                        Text("IFrame Player (TOS-compliant)").tag(true)
+                        Text("Direct Stream (AVPlayer — Ad-Free)").tag(false)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 340)
+                    .accessibilityIdentifier("settings.useTOSPlayerOnMacToggle")
+                }
+                Text(
+                    store.settings.useTOSPlayerOnMac
+                        ? "Uses YouTube's official embedded player for maximum reliability. Switch to Direct Stream for ad-free playback, manual resolution selection, and audio track switching."
+                        : "Uses SmartTube's native AVPlayer direct stream pipeline: ad-free playback, manual 144p–4K resolution picker, multi-language audio tracks, Video Fit/Fill, and Audio-Only mode."
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+                Divider()
+
+                LabeledContent("Default Player When Opening Videos") {
+                    Picker("Default External Player", selection: $store.settings.macExternalPlayer) {
+                        ForEach(AppSettings.MacExternalPlayer.allCases, id: \.self) { target in
+                            Text(target.rawValue).tag(target)
+                        }
+                    }
+                    .frame(width: 240)
+                    .accessibilityIdentifier("settings.macExternalPlayerPicker")
+                }
+                Text(
+                    "Choose Built-in SmartTube Player, or automatically hand off clicked videos to IINA, VLC, mpv, or your Default Web Browser. You can also switch engines or open any video in an external player from the Watch Page toolbar or right-click menu."
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+
+            settingsCard("Audio, Language & Background Playback") {
+                LabeledContent("Preferred Audio Language") {
+                    Picker("Preferred Audio Language", selection: $store.settings.preferredAudioLanguage) {
+                        Text("System Default").tag(nil as String?)
+                        Divider()
+                        Text("English").tag("en" as String?)
+                        Text("Spanish").tag("es" as String?)
+                        Text("French").tag("fr" as String?)
+                        Text("German").tag("de" as String?)
+                        Text("Japanese").tag("ja" as String?)
+                        Text("Korean").tag("ko" as String?)
+                        Text("Portuguese (Brazil)").tag("pt-BR" as String?)
+                        Text("Chinese (Simplified)").tag("zh-Hans" as String?)
+                        Divider()
+                        Text("Original Track Only").tag("original" as String?)
+                    }
+                    .frame(width: 220)
+                    .accessibilityIdentifier("settings.preferredAudioLanguageRow")
+                }
+
+                LabeledContent("Preferred Subtitle / Caption Language") {
+                    Picker("Preferred Captions", selection: $store.settings.preferredCaptionLanguage) {
+                        Text("Off").tag(nil as String?)
+                        Divider()
+                        Text("English").tag("en" as String?)
+                        Text("Spanish").tag("es" as String?)
+                        Text("French").tag("fr" as String?)
+                        Text("German").tag("de" as String?)
+                        Text("Japanese").tag("ja" as String?)
+                        Text("Korean").tag("ko" as String?)
+                        Text("Portuguese").tag("pt" as String?)
+                        Text("Chinese").tag("zh" as String?)
+                    }
+                    .frame(width: 220)
+                }
+
+                Toggle("Audio-Only Mode (Direct Stream)", isOn: $store.settings.audioOnlyMode)
+                Toggle("Background Playback", isOn: $store.settings.backgroundPlaybackEnabled)
+            }
+
             settingsCard("Picture-in-Picture (PiP) & Multitasking") {
                 Toggle("Enable Floating Picture-in-Picture (PiP) Window", isOn: $store.settings.pipEnabled)
                 Toggle(
@@ -343,7 +477,7 @@ struct MacSettingsPaneContent: View {
                 Toggle("Enable Docked Bottom-Right Mini-Player", isOn: $store.settings.miniPlayerEnabled)
             }
 
-            settingsCard("Playback, Speeds & Stream Quality") {
+            settingsCard("Playback, Speeds, Video Fit & Stream Quality") {
                 LabeledContent("Default Playback Speed") {
                     Picker("Playback Speed", selection: $store.settings.playbackSpeed) {
                         ForEach(store.settings.effectiveAvailableSpeeds, id: \.self) { s in
@@ -353,7 +487,7 @@ struct MacSettingsPaneContent: View {
                     .frame(width: 160)
                 }
                 Toggle("Enable Extended Morphe Speeds (up to 4.0×)", isOn: $store.settings.customPlaybackSpeedsEnabled)
-                LabeledContent("Preferred Quality") {
+                LabeledContent("Default Quality") {
                     Picker("Default Quality", selection: $store.settings.preferredQuality) {
                         ForEach(AppSettings.VideoQuality.allCases, id: \.self) { q in
                             Text(q.rawValue.capitalized).tag(q)
@@ -361,6 +495,26 @@ struct MacSettingsPaneContent: View {
                     }
                     .frame(width: 160)
                     .accessibilityIdentifier("settings.preferredQualityPicker")
+                }
+                LabeledContent("Video Fit") {
+                    Picker("Video Fit", selection: $store.settings.videoGravityMode) {
+                        Text("Fit (Letterbox)").tag(AppSettings.VideoGravityMode.fit)
+                        Text("Fill (Crop)").tag(AppSettings.VideoGravityMode.fill)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 200)
+                }
+                LabeledContent("Hide Controls After") {
+                    Picker("Hide Controls After", selection: $store.settings.controlsHideTimeout) {
+                        Text("2s").tag(2)
+                        Text("3s").tag(3)
+                        Text("4s").tag(4)
+                        Text("5s").tag(5)
+                        Text("8s").tag(8)
+                        Text("10s").tag(10)
+                    }
+                    .frame(width: 120)
                 }
                 Stepper(
                     "Seek Backward Interval: \(store.settings.seekBackSeconds) s",
@@ -377,18 +531,22 @@ struct MacSettingsPaneContent: View {
                 )
                 .accessibilityIdentifier("settings.seekForwardRow")
                 Toggle("Autoplay Next Video", isOn: $store.settings.autoplayEnabled)
-                Toggle("Loop Active Video", isOn: $store.settings.loopEnabled)
-                Toggle("Shuffle Up Next / Queue", isOn: $store.settings.shuffleEnabled)
+                Toggle("Loop Video", isOn: $store.settings.loopEnabled)
+                Toggle("Shuffle Recommendations", isOn: $store.settings.shuffleEnabled)
+                Toggle("Shuffle Current Queue", isOn: $store.settings.queueShuffleEnabled)
                 Toggle("Prefer H.264 Hardware Codec", isOn: $store.settings.preferH264)
                     .accessibilityIdentifier("settings.preferH264Toggle")
-            }
 
-            settingsCard("Player Engine") {
-                Toggle("YouTube Official Embed Engine (Recommended)", isOn: $store.settings.useTOSPlayerOnMac)
-                    .accessibilityIdentifier("settings.useTOSPlayerOnMacToggle")
-                Text("Switch off to use Direct Stream (AVPlayer) with manual resolution selection.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Divider()
+                LabeledContent("PO Token Service URL (Optional)") {
+                    TextField("http://127.0.0.1:4416", text: $poTokenURLDraft)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 240)
+                        .onSubmit {
+                            let trimmed = poTokenURLDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                            store.settings.poTokenServiceURL = trimmed.isEmpty ? nil : URL(string: trimmed)
+                        }
+                }
             }
         }
     }

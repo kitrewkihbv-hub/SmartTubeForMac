@@ -42,7 +42,7 @@ final class MacPiPWindowController: NSObject, NSWindowDelegate {
 
         let newPanel = NSPanel(
             contentRect: initialRect,
-            styleMask: [.borderless, .resizable, .nonactivatingPanel],
+            styleMask: [.titled, .resizable, .fullSizeContentView, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
@@ -50,8 +50,16 @@ final class MacPiPWindowController: NSObject, NSWindowDelegate {
         newPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         newPanel.isFloatingPanel = true
         newPanel.hidesOnDeactivate = false
-        newPanel.isOpaque = false
-        newPanel.backgroundColor = .clear
+        // Keep the PiP window 100% opaque with a black backing buffer and NO SwiftUI clipShape:
+        // transparent borderless windows or offscreen alpha masks blank WebKit's hardware
+        // cross-process <video> IOSurface plane to solid black on macOS WindowServer.
+        newPanel.isOpaque = true
+        newPanel.backgroundColor = .black
+        newPanel.titleVisibility = .hidden
+        newPanel.titlebarAppearsTransparent = true
+        newPanel.standardWindowButton(.closeButton)?.isHidden = true
+        newPanel.standardWindowButton(.miniaturizeButton)?.isHidden = true
+        newPanel.standardWindowButton(.zoomButton)?.isHidden = true
         newPanel.hasShadow = true
         newPanel.isMovableByWindowBackground = true
         newPanel.aspectRatio = NSSize(width: 16, height: 9)
@@ -60,6 +68,9 @@ final class MacPiPWindowController: NSObject, NSWindowDelegate {
         newPanel.delegate = self
 
         let contentView = NSHostingView(rootView: MacPiPContentView(coordinator: coordinator))
+        contentView.wantsLayer = true
+        contentView.layer?.isOpaque = true
+        contentView.layer?.backgroundColor = NSColor.black.cgColor
         newPanel.contentView = contentView
         newPanel.orderFrontRegardless()
         panel = newPanel
@@ -69,6 +80,7 @@ final class MacPiPWindowController: NSObject, NSWindowDelegate {
         guard let activePanel = panel else { return }
         panel = nil
         activePanel.contentView = nil
+        activePanel.orderOut(nil)
         activePanel.close()
     }
 
@@ -91,10 +103,16 @@ private struct MacPiPContentView: View {
             if coordinator.isUsingTOSPlayer, let tosVM = coordinator.tosVM {
                 YouTubeWebPlayerView(
                     webView: tosVM.webView,
-                    reattachToken: coordinator.webViewReattachToken
+                    reattachToken: coordinator.webViewReattachToken,
+                    onWindowReady: { [weak tosVM] in
+                        tosVM?.startIfNeededWhenWindowReady()
+                    }
                 )
             } else if let avVM = coordinator.avVM {
-                VideoPlayer(player: avVM.player)
+                PlayerNSLayerView(
+                    player: avVM.player,
+                    videoGravity: coordinator.videoGravityForCurrentSettings
+                )
             }
 
             if isHovering {
@@ -189,11 +207,12 @@ private struct MacPiPContentView: View {
                 .transition(.opacity)
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 14))
         .overlay(
-            RoundedRectangle(cornerRadius: 14)
-                .strokeBorder(.white.opacity(0.18), lineWidth: 1)
+            Rectangle()
+                .strokeBorder(.white.opacity(0.14), lineWidth: 1)
+                .allowsHitTesting(false)
         )
+        .ignoresSafeArea()
         .onHover { hovering in
             withAnimation(.easeInOut(duration: 0.16)) {
                 isHovering = hovering

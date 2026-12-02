@@ -326,21 +326,35 @@ struct MacWatchView: View {
                         }
                     }
                 } else if let avVM = coordinator.avVM {
-                    VideoPlayer(player: avVM.player)
+                    PlayerNSLayerView(
+                        player: avVM.player,
+                        videoGravity: store.settings.videoGravityMode.avGravity
+                    )
                     if avVM.isLoading {
                         ProgressView()
                             .controlSize(.large)
                             .tint(.white)
                             .allowsHitTesting(false)
                     }
+                    if let seg = avVM.currentToastSegment {
+                        sponsorToastButton(
+                            title: "Skip \(seg.category.displayName)",
+                            icon: "forward.fill"
+                        ) {
+                            avVM.seek(to: seg.end)
+                        }
+                    }
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
+            // IMPORTANT: Do NOT wrap WKWebView / AVPlayerLayer in SwiftUI .clipShape(...)!
+            // Offscreen alpha-masking on macOS WindowServer blanks WebKit's cross-process
+            // GPU <video> IOSurface plane to solid black in Fullscreen and PiP.
             .overlay(
-                RoundedRectangle(cornerRadius: cornerRadius)
+                Rectangle()
                     .strokeBorder(.white.opacity(cornerRadius > 0 ? 0.10 : 0), lineWidth: 1)
+                    .allowsHitTesting(false)
             )
-            .shadow(color: .black.opacity(0.28), radius: 18, y: 8)
+            .shadow(color: .black.opacity(cornerRadius > 0 ? 0.28 : 0), radius: 18, y: 8)
             .onChange(of: coordinator.tosVM?.playerError) { _, error in
                 if let error, error.isFatal {
                     coordinator.fallbackToStandardEngineIfNeeded()
@@ -457,6 +471,7 @@ struct MacWatchView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     likeDislikeSegmentedPill
+                    playerChangerPill
                     speedSelectorPill
                     transportPills
                     if store.settings.pipEnabled {

@@ -40,7 +40,7 @@ enum MacSettingsCategory: String, CaseIterable, Identifiable {
         case .appearance: return "Morphe colors, hex, OLED & density"
         case .feedLayout: return "Hide Shorts, watched, metadata & shelves"
         case .watchAndChat: return "Theater, Ambient, RYD & Chat Viewer"
-        case .playerAndPiP: return "Picture-in-Picture, speeds, quality & seek"
+        case .playerAndPiP: return "Engine, External Player, PiP, audio & speeds"
         case .sponsorBlock: return "Auto-skip sponsor, intro & filler segments"
         case .deArrow: return "Community titles & un-clickbait thumbnails"
         case .privacyAndSync: return "Watch history, iCloud sync & PIN lock"
@@ -143,17 +143,38 @@ struct MacSettingsSplitView: View {
             category: .watchAndChat
         ),
         SearchableSettingItem(
+            id: "player.engine", title: "Player Engine & External Player Changer (IINA, VLC, mpv)",
+            description:
+                "Switch between IFrame Player and Direct Stream (Ad-Free AVPlayer), or set IINA, VLC, mpv, or Browser as external player.",
+            keywords: [
+                "player", "changer", "external", "external player", "iina", "vlc", "mpv",
+                "browser", "engine", "iframe", "direct", "avplayer", "ad-free", "tos",
+            ],
+            category: .playerAndPiP
+        ),
+        SearchableSettingItem(
+            id: "player.audio", title: "Preferred Audio Language, Captions & Background Playback",
+            description:
+                "Choose preferred dubbed/original audio track language, subtitle language, Audio-Only mode, and Background Playback.",
+            keywords: [
+                "audio", "language", "english", "original", "captions", "subtitles",
+                "background", "audio-only", "podcast",
+            ],
+            category: .playerAndPiP
+        ),
+        SearchableSettingItem(
             id: "player.pip", title: "Picture-in-Picture (PiP) & Mini-Player",
             description: "Floating always-on-top macOS PiP window, Auto-PiP on navigate away, and corner Mini-Player.",
             keywords: ["pip", "picture in picture", "floating", "miniplayer", "mini player", "window"],
             category: .playerAndPiP
         ),
         SearchableSettingItem(
-            id: "player.speed", title: "Playback Speed (up to 4×), Quality, Seek & Engine",
-            description: "Default quality, extended speeds (0.25×–4.0×), seek intervals, autoplay, loop, and engine.",
+            id: "player.speed", title: "Playback Speed (up to 4×), Quality, Video Fit & Controls Timeout",
+            description:
+                "Default quality, Video Fit/Fill, Hide Controls After timeout, extended speeds (0.25×–4.0×), seek intervals, H.264, and PO Token.",
             keywords: [
-                "speed", "4x", "2x", "quality", "4k", "1080p",
-                "seek", "autoplay", "loop", "audio", "iframe", "engine",
+                "speed", "4x", "2x", "quality", "4k", "1080p", "video fit", "fill", "letterbox", "crop",
+                "controls", "hide controls", "timeout", "seek", "autoplay", "loop", "shuffle", "h264", "po token",
             ],
             category: .playerAndPiP
         ),

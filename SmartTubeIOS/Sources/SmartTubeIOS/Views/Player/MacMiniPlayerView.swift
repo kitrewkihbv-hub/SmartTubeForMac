@@ -30,10 +30,16 @@ struct MacMiniPlayerView: View {
                 } else if coordinator.isUsingTOSPlayer, let tosVM = coordinator.tosVM {
                     YouTubeWebPlayerView(
                         webView: tosVM.webView,
-                        reattachToken: coordinator.webViewReattachToken
+                        reattachToken: coordinator.webViewReattachToken,
+                        onWindowReady: { [weak tosVM] in
+                            tosVM?.startIfNeededWhenWindowReady()
+                        }
                     )
                 } else if let avVM = coordinator.avVM {
-                    VideoPlayer(player: avVM.player)
+                    PlayerNSLayerView(
+                        player: avVM.player,
+                        videoGravity: store.settings.videoGravityMode.avGravity
+                    )
                 }
 
                 if isHovered {
@@ -141,10 +147,10 @@ struct MacMiniPlayerView: View {
             .frame(width: 352)
             .background(.regularMaterial)
         }
-        .clipShape(RoundedRectangle(cornerRadius: 14))
         .overlay(
-            RoundedRectangle(cornerRadius: 14)
-                .strokeBorder(Color.primary.opacity(0.14), lineWidth: 1)
+            Rectangle()
+                .strokeBorder(Color.primary.opacity(0.16), lineWidth: 1)
+                .allowsHitTesting(false)
         )
         .shadow(color: .black.opacity(0.35), radius: 20, y: 8)
         .onHover { hovering in

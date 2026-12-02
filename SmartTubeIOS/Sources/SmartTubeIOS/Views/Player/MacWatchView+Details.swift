@@ -73,6 +73,144 @@ extension MacWatchView {
         .background(Color.primary.opacity(0.08), in: Capsule())
     }
 
+    var playerChangerPill: some View {
+        Menu {
+            Section("Built-In Player Engine") {
+                Button {
+                    store.settings.useTOSPlayerOnMac = true
+                    coordinator.switchEngine(useTOS: true)
+                    flashBanner("Switched to IFrame Player")
+                } label: {
+                    if coordinator.isUsingTOSPlayer {
+                        Label("IFrame Player (TOS-compliant)", systemImage: "checkmark")
+                    } else {
+                        Label("IFrame Player (TOS-compliant)", systemImage: "globe")
+                    }
+                }
+
+                Button {
+                    store.settings.useTOSPlayerOnMac = false
+                    coordinator.switchEngine(useTOS: false)
+                    flashBanner("Switched to Direct Stream (Ad-Free)")
+                } label: {
+                    if !coordinator.isUsingTOSPlayer {
+                        Label("Direct Stream (AVPlayer — Ad-Free)", systemImage: "checkmark")
+                    } else {
+                        Label("Direct Stream (AVPlayer — Ad-Free)", systemImage: "bolt.shield.fill")
+                    }
+                }
+            }
+
+            if !coordinator.isUsingTOSPlayer, let avVM = coordinator.avVM {
+                Section("Direct Stream Options") {
+                    if !avVM.availableFormats.isEmpty {
+                        Menu("Resolution (\(avVM.selectedFormat?.qualityLabel ?? "Auto"))") {
+                            Button {
+                                avVM.selectFormat(nil)
+                            } label: {
+                                if avVM.selectedFormat == nil {
+                                    Label("Auto", systemImage: "checkmark")
+                                } else {
+                                    Text("Auto")
+                                }
+                            }
+                            ForEach(avVM.availableFormats) { fmt in
+                                Button {
+                                    avVM.selectFormat(fmt)
+                                } label: {
+                                    let desc = fmt.codecShortLabel.isEmpty
+                                        ? fmt.qualityLabel
+                                        : "\(fmt.qualityLabel) · \(fmt.codecShortLabel)"
+                                    if avVM.selectedFormat?.id == fmt.id {
+                                        Label(desc, systemImage: "checkmark")
+                                    } else {
+                                        Text(desc)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if !avVM.availableAudioTracks.isEmpty {
+                        Menu("Audio Track") {
+                            ForEach(avVM.availableAudioTracks) { track in
+                                Button {
+                                    avVM.selectAudioTrack(track)
+                                } label: {
+                                    let label = track.isOriginal ? "\(track.name) (Original)" : track.name
+                                    if avVM.selectedAudioTrack?.id == track.id {
+                                        Label(label, systemImage: "checkmark")
+                                    } else {
+                                        Text(label)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Menu("Video Fit") {
+                        ForEach(AppSettings.VideoGravityMode.allCases, id: \.self) { mode in
+                            Button {
+                                store.settings.videoGravityMode = mode
+                            } label: {
+                                let title = mode == .fit ? "Fit (Letterbox)" : "Fill (Crop)"
+                                if store.settings.videoGravityMode == mode {
+                                    Label(title, systemImage: "checkmark")
+                                } else {
+                                    Text(title)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Divider()
+
+            Section("Open Current Video in External Player") {
+                ForEach(
+                    AppSettings.MacExternalPlayer.allCases.filter { $0 != .builtIn },
+                    id: \.self
+                ) { target in
+                    Button {
+                        if coordinator.handOffCurrentVideo(to: target) {
+                            flashBanner("Opened in \(target.rawValue)")
+                        }
+                    } label: {
+                        Label("Open in \(target.rawValue)", systemImage: "arrow.up.forward.app")
+                    }
+                }
+            }
+
+            Menu("Default Player When Clicking Videos") {
+                ForEach(AppSettings.MacExternalPlayer.allCases, id: \.self) { target in
+                    Button {
+                        store.settings.macExternalPlayer = target
+                        flashBanner("Default player: \(target.rawValue)")
+                    } label: {
+                        if store.settings.macExternalPlayer == target {
+                            Label(target.rawValue, systemImage: "checkmark")
+                        } else {
+                            Text(target.rawValue)
+                        }
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: coordinator.isUsingTOSPlayer ? "play.tv" : "bolt.shield.fill")
+                Text(coordinator.isUsingTOSPlayer ? "IFrame" : "Direct")
+            }
+            .font(.caption.weight(.semibold))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(Color.primary.opacity(0.08), in: Capsule())
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("Switch Built-In Player Engine or Open in External Player (IINA, VLC, mpv, Browser)")
+    }
+
     var speedSelectorPill: some View {
         Menu {
             ForEach(store.settings.effectiveAvailableSpeeds, id: \.self) { speed in

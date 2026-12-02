@@ -217,6 +217,7 @@ public struct AppSettings: Codable {
     public var customPlaybackSpeedsEnabled: Bool
     public var autoPiPOnNavigateAway: Bool
     public var zenModeEnabled: Bool
+    public var macExternalPlayer: MacExternalPlayer
 
     // Note: there is no `useTOSPlayerOnIOS` setting. The TOS-compliant player is
     // always used on iOS (PlayerRouter.open(), gated #if os(iOS)) — see
@@ -291,6 +292,15 @@ public struct AppSettings: Codable {
         case chat = "Chat Viewer"
         case queue = "Queue"
         case chapters = "Chapters"
+    }
+
+    /// External player handoff target on macOS.
+    public enum MacExternalPlayer: String, Codable, CaseIterable, Sendable {
+        case builtIn = "Built-in SmartTube Player"
+        case iina = "IINA"
+        case vlc = "VLC"
+        case mpv = "mpv"
+        case browser = "Default Web Browser"
     }
 
     /// `.system` keeps the `AccentColor` asset from the app bundle.
@@ -436,6 +446,7 @@ public struct AppSettings: Codable {
         customPlaybackSpeedsEnabled = false
         autoPiPOnNavigateAway = false
         zenModeEnabled = false
+        macExternalPlayer = .builtIn
         settingsVersion = 1
     }
 }
@@ -535,6 +546,7 @@ extension AppSettings {
         case customPlaybackSpeedsEnabled
         case autoPiPOnNavigateAway
         case zenModeEnabled
+        case macExternalPlayer
     }
 
     public init(from decoder: Decoder) throws {
@@ -644,5 +656,7 @@ extension AppSettings {
         autoPiPOnNavigateAway = c.safeDecode(
             Bool.self, forKey: .autoPiPOnNavigateAway, default: d.autoPiPOnNavigateAway)
         zenModeEnabled = c.safeDecode(Bool.self, forKey: .zenModeEnabled, default: d.zenModeEnabled)
+        macExternalPlayer = c.safeDecode(
+            MacExternalPlayer.self, forKey: .macExternalPlayer, default: d.macExternalPlayer)
     }
 }

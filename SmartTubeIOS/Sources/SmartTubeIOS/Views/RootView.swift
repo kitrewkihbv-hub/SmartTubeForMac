@@ -390,6 +390,7 @@ struct MainSidebarView: View {
     @State private var playerCoordinator = MacPlayerCoordinator()
     @State private var selectedDestination: MacSidebarDestination = .home
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
+    @State private var savedColumnVisibility: NavigationSplitViewVisibility = .all
     @State private var showSidebarAccountPopover = false
 
     private static let browseItems: [MacSidebarDestination] = [
@@ -409,56 +410,59 @@ struct MainSidebarView: View {
     }
 
     var body: some View {
-        ZStack {
-            NavigationSplitView(columnVisibility: $columnVisibility) {
-                modernSidebar
-                    .navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 256)
-            } detail: {
-                VStack(spacing: 0) {
-                    if !playerCoordinator.isFullWindowCinema {
-                        MacTopSearchBarView(
-                            searchVM: searchVM,
-                            coordinator: playerCoordinator,
-                            selectedDestination: Binding(
-                                get: { selectedDestination },
-                                set: { selectSidebarDestination($0) }
-                            )
+        NavigationSplitView(columnVisibility: $columnVisibility) {
+            modernSidebar
+                .navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 256)
+        } detail: {
+            VStack(spacing: 0) {
+                if !playerCoordinator.isFullWindowCinema {
+                    MacTopSearchBarView(
+                        searchVM: searchVM,
+                        coordinator: playerCoordinator,
+                        selectedDestination: Binding(
+                            get: { selectedDestination },
+                            set: { selectSidebarDestination($0) }
                         )
+                    )
+                }
+
+                ZStack(alignment: .bottomTrailing) {
+                    Group {
+                        if playerCoordinator.presentation == .watchPage {
+                            watchPageView
+                        } else {
+                            destinationContainer(for: selectedDestination)
+                        }
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(
+                        playerCoordinator.isFullWindowCinema
+                            ? Color.black
+                            : store.settings.surfaceBackground(for: colorScheme)
+                    )
 
-                    ZStack(alignment: .bottomTrailing) {
-                        Group {
-                            if playerCoordinator.presentation == .watchPage,
-                                !playerCoordinator.isFullWindowCinema
-                            {
-                                watchPageView
-                            } else if playerCoordinator.presentation != .watchPage {
-                                destinationContainer(for: selectedDestination)
-                            } else {
-                                Color.black
-                            }
-                        }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(store.settings.surfaceBackground(for: colorScheme))
-
-                        if playerCoordinator.presentation == .miniPlayer {
-                            MacMiniPlayerView(coordinator: playerCoordinator)
-                                .padding(20)
-                                .transition(.move(edge: .bottom).combined(with: .opacity))
-                        }
+                    if playerCoordinator.presentation == .miniPlayer {
+                        MacMiniPlayerView(coordinator: playerCoordinator)
+                            .padding(20)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
                 }
             }
-            .opacity(playerCoordinator.isFullWindowCinema ? 0 : 1)
-            .allowsHitTesting(!playerCoordinator.isFullWindowCinema)
-
-            if playerCoordinator.presentation == .watchPage, playerCoordinator.isFullWindowCinema {
-                watchPageView
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color.black)
-                    .ignoresSafeArea()
-                    .zIndex(100)
+            .ignoresSafeArea(playerCoordinator.isFullWindowCinema ? .all : [])
+        }
+        .onChange(of: playerCoordinator.isFullWindowCinema) { _, active in
+            if active {
+                savedColumnVisibility = columnVisibility
+                columnVisibility = .detailOnly
+            } else {
+                columnVisibility = savedColumnVisibility
             }
+        }
+        .onChange(of: store.settings.useTOSPlayerOnMac) { _, _ in
+            playerCoordinator.syncSettings(store.settings)
+        }
+        .onChange(of: store.settings.videoGravityMode) { _, _ in
+            playerCoordinator.syncSettings(store.settings)
         }
         .environment(searchVM)
         .environment(playerCoordinator)
