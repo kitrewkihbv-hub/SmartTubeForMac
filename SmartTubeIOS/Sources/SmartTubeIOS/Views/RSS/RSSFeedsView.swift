@@ -8,12 +8,16 @@ import SwiftUI
 
 struct RSSFeedsView: View {
     @Environment(SettingsStore.self) private var store
+    @Environment(AuthService.self) private var auth
     @State private var vm = RSSFeedsViewModel()
     @State private var showAddFeed = false
     @State private var showManageFeeds = false
 
     #if os(iOS)
     @Environment(PlayerRouter.self) private var playerRouter
+    #elseif os(macOS)
+    @Environment(MacPlayerCoordinator.self) private var macPlayerCoordinator: MacPlayerCoordinator?
+    @State private var selectedVideo: Video?
     #else
     @State private var selectedVideo: Video?
     #endif
@@ -21,7 +25,7 @@ struct RSSFeedsView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            #if os(iOS)
+            #if !os(tvOS)
             // Inline header — shown because LibraryView hides the navigation bar globally.
             HStack {
                 Text("RSS Feeds")
@@ -119,6 +123,18 @@ struct RSSFeedsView: View {
                 onSelect: { video in
                     #if os(iOS)
                     playerRouter.open(video: video, api: api)
+                    #elseif os(macOS)
+                    if let macPlayerCoordinator {
+                        macPlayerCoordinator.open(
+                            video: video,
+                            api: api,
+                            settings: store.settings,
+                            authToken: auth.accessToken,
+                            sapisid: auth.sapisid
+                        )
+                    } else {
+                        selectedVideo = video
+                    }
                     #else
                     selectedVideo = video
                     #endif

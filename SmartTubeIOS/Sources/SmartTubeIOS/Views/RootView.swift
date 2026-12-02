@@ -44,7 +44,7 @@ public struct RootView: View {
         }
         .environment(\.isLandscapeLayout, isLandscapeLayout)
         .onGeometryChange(for: Bool.self) { $0.size.width > $0.size.height } action: { isLandscapeLayout = $0 }
-        .tint(store.settings.accentColor.color)
+        .tint(store.settings.effectiveTintColor)
         .preferredColorScheme(store.settings.themeName.colorScheme)
         #if !os(tvOS) && ENABLE_DOWNLOADS
         .onChange(of: cardDownloadService.state) { _, newState in
@@ -378,92 +378,325 @@ struct MainTVTabView: View {
 
 // MARK: - MainSidebarView  (macOS)
 
+#if os(macOS)
 struct MainSidebarView: View {
     @Environment(AuthService.self) private var auth
     @Environment(BrowseViewModel.self) private var browseVM
     @Environment(SettingsStore.self) private var store
     @Environment(\.innerTubeAPI) private var api
-    @State private var searchVM = SearchViewModel()
+    @Environment(\.colorScheme) private var colorScheme
 
-    @State private var selectedSection: AppSection? = .home
-    /// Set when the IFrame player hits a fatal embed error on the current video so we
-    /// drop through to the standard PlayerView for that video only. Cleared when the
-    /// video changes.
-    @State private var tosPlayerFallbackVideoId: String? = nil
+    @State private var searchVM: SearchViewModel?
+    @State private var playerCoordinator = MacPlayerCoordinator()
+    @State private var selectedDestination: MacSidebarDestination = .home
+    @State private var columnVisibility: NavigationSplitViewVisibility = .all
+    @State private var showSidebarAccountPopover = false
+
+    private static let primaryItems: [MacSidebarDestination] = [.home, .subscriptions, .library]
 
     var body: some View {
-        @Bindable var browseVM = browseVM
-        ZStack {
-            NavigationSplitView {
-                List(AppSection.allCases, selection: $selectedSection) { section in
-                    Label(section.rawValue, systemImage: section.icon)
-                        .tag(section)
+        let resolvedSearchVM = searchVM ?? SearchViewModel(api: api)
+        NavigationSplitView(columnVisibility: $columnVisibility) {
+            modernSidebar
+                .navigationSplitViewColumnWidth(min: 196, ideal: 216, max: 248)
+        } detail: {
+            VStack(spacing: 0) {
+                if !playerCoordinator.isFullWindowCinema {
+                    MacTopSearchBarView(
+                        searchVM: resolvedSearchVM,
+                        coordinator: playerCoordinator,
+                        selectedDestination: Binding(
+                            get: { selectedDestination },
+                            set: { selectSidebarDestination($0) }
+                        )
+                    )
                 }
-                .navigationTitle("SmartTube")
-                if auth.isSignedIn {
-                    Divider()
-                    HStack {
-                        AsyncImage(url: auth.accountAvatarURL) { img in
-                            img.resizable()
-                        } placeholder: {
-                            Color.gray
-                        }
-                        .frame(width: 28, height: 28)
-                        .clipShape(Circle())
-                        Text(auth.accountName ?? "Account")
-                            .font(.subheadline)
-                    }
-                    .padding(.horizontal)
-                    .padding(.bottom, 8)
-                }
-            } detail: {
-                NavigationStack { (selectedSection ?? .home).destination(api: api) }
-            }
-            .environment(searchVM)
-            .onReceive(NotificationCenter.default.publisher(for: .activeChannelDidChange)) { _ in
-                selectedSection = .home
-            }
 
-            // Full-window player overlay — avoids macOS sheet coordinate issues that
-            // prevent XCUITest click events from reaching controls inside a popover window.
-            if let video = browseVM.deepLinkedVideo {
-                #if os(macOS)
-                let shouldUseTOS =
-                    store.settings.useTOSPlayerOnMac
-                    && tosPlayerFallbackVideoId != video.id
-                if shouldUseTOS {
-                    // TOS-compliant IFrame player experiment (macOS only, opt-in).
-                    // Falls back to the standard PlayerView on embedding-disabled videos.
-                    TOSPlayerView(video: video, api: api) {
-                        // Mark this video ID so the guard above drops to PlayerView.
-                        tosPlayerFallbackVideoId = video.id
+                ZStack(alignment: .bottomTrailing) {
+                    Group {
+                        if playerCoordinator.presentation == .watchPage {
+                            MacWatchView(
+                                coordinator: playerCoordinator,
+                                onOpenChannel: { channelId in
+                                    playerCoordinator.minimizeOrNavigateAway(settings: store.settings)
+                                    selectedDestination = .home
+                                    Task { @MainActor in
+                                        try? await Task.sleep(for: .milliseconds(80))
+                                        NotificationCenter.default.post(
+                                            name: .openChannel,
+                                            object: nil,
+                                            userInfo: ["channelId": channelId, "channelTitle": ""]
+                                        )
+                                    }
+                                },
+                                onMinimizeToBrowse: {
+                                    playerCoordinator.minimizeOrNavigateAway(settings: store.settings)
+                                }
+                            )
+                        } else {
+                            NavigationStack {
+                                destinationView(for: selectedDestination)
+                            }
+                        }
                     }
-                    .environment(store)
-                    .environment(auth)
-                    .environment(browseVM)
-                    .ignoresSafeArea()
-                } else {
-                    PlayerView(video: video, api: api)
-                        .environment(store)
-                        .environment(auth)
-                        .environment(browseVM)
-                        .ignoresSafeArea()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(store.settings.surfaceBackground(for: colorScheme))
+
+                    if playerCoordinator.presentation == .miniPlayer {
+                        MacMiniPlayerView(coordinator: playerCoordinator)
+                            .padding(20)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
                 }
-                #else
-                PlayerView(video: video, api: api)
-                    .environment(store)
-                    .environment(auth)
-                    .environment(browseVM)
-                    .ignoresSafeArea()
-                #endif
             }
         }
-        // When a different video is opened, clear the per-video fallback guard so
-        // the next video gets a fresh attempt through the TOS player.
-        .onChange(of: browseVM.deepLinkedVideo?.id) { _, newId in
-            if newId != tosPlayerFallbackVideoId {
-                tosPlayerFallbackVideoId = nil
+        .environment(resolvedSearchVM)
+        .environment(playerCoordinator)
+        .onAppear {
+            if searchVM == nil {
+                searchVM = resolvedSearchVM
+            }
+        }
+        .onChange(of: browseVM.deepLinkedVideo) { _, video in
+            guard let video else { return }
+            playerCoordinator.open(
+                video: video,
+                api: api,
+                settings: store.settings,
+                authToken: auth.accessToken,
+                sapisid: auth.sapisid
+            )
+            browseVM.deepLinkedVideo = nil
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .activeChannelDidChange)) { _ in
+            selectSidebarDestination(.home)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .navigateToSearch)) { _ in
+            selectSidebarDestination(.search)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .smartTubeOpenSearch)) { note in
+            guard let query = note.userInfo?["query"] as? String else { return }
+            resolvedSearchVM.query = query
+            selectSidebarDestination(.search)
+            resolvedSearchVM.search()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .smartTubeOpenSection)) { note in
+            guard let raw = note.userInfo?["section"] as? String else { return }
+            if raw == BrowseSection.SectionType.subscriptions.rawValue {
+                selectSidebarDestination(.subscriptions)
+            } else {
+                selectSidebarDestination(.home)
             }
         }
     }
+
+    // MARK: - Simplistic Modern Sidebar
+
+    private var modernSidebar: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            // Minimalist App Brand Header
+            HStack(spacing: 10) {
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(store.settings.resolvedAccentColor.gradient)
+                    .frame(width: 28, height: 28)
+                    .overlay(
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(.white)
+                    )
+                Text("SmartTube")
+                    .font(.headline.weight(.bold))
+                Spacer()
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 12)
+            .padding(.bottom, 10)
+
+            // Primary Clean Navigation Rows
+            VStack(spacing: 4) {
+                ForEach(Self.primaryItems) { item in
+                    sidebarRow(for: item)
+                }
+                if selectedDestination == .search {
+                    sidebarRow(for: .search)
+                }
+            }
+            .padding(.horizontal, 10)
+
+            // Active Now Playing Pill when video is loaded
+            if playerCoordinator.currentVideo != nil {
+                Divider()
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 6)
+
+                Button {
+                    playerCoordinator.expandToWatchPage()
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: playerCoordinator.isPiPActive ? "pip.fill" : "play.tv.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(store.settings.resolvedAccentColor)
+                            .frame(width: 22)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Now Watching")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(store.settings.resolvedAccentColor)
+                            Text(playerCoordinator.displayTitle)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(
+                        playerCoordinator.presentation == .watchPage
+                            ? store.settings.resolvedAccentColor.opacity(0.14)
+                            : Color.primary.opacity(0.05),
+                        in: RoundedRectangle(cornerRadius: 10)
+                    )
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 10)
+            }
+
+            Spacer()
+
+            Divider()
+                .padding(.horizontal, 14)
+
+            // Bottom Utility Group: Settings + Quick Multi-Account Switcher
+            VStack(spacing: 6) {
+                sidebarRow(for: .settings)
+
+                Button {
+                    showSidebarAccountPopover.toggle()
+                } label: {
+                    HStack(spacing: 10) {
+                        AsyncImage(url: auth.accountAvatarURL) { phase in
+                            if case .success(let img) = phase {
+                                img.resizable().scaledToFill()
+                            } else {
+                                Circle()
+                                    .fill(store.settings.resolvedAccentColor.opacity(0.2))
+                                    .overlay(
+                                        Image(systemName: "person.fill")
+                                            .font(.caption.weight(.bold))
+                                            .foregroundStyle(store.settings.resolvedAccentColor)
+                                    )
+                            }
+                        }
+                        .frame(width: 28, height: 28)
+                        .clipShape(Circle())
+
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(
+                                auth.isSignedIn
+                                    ? (auth.activeChannel?.name ?? auth.accountName ?? "Account")
+                                    : "Guest Mode"
+                            )
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+
+                            Text(
+                                auth.savedAccounts.count > 1
+                                    ? "\(auth.savedAccounts.count) accounts · Switch"
+                                    : (auth.isSignedIn ? "Switch / Add account" : "Sign in with Google")
+                            )
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .popover(isPresented: $showSidebarAccountPopover, arrowEdge: .trailing) {
+                    AccountSwitcherPopoverView()
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.bottom, 12)
+        }
+        .background(store.settings.surfaceBackground(for: colorScheme))
+    }
+
+    private func sidebarRow(for item: MacSidebarDestination) -> some View {
+        let isSelected = playerCoordinator.presentation != .watchPage && selectedDestination == item
+        return Button {
+            selectSidebarDestination(item)
+        } label: {
+            HStack(spacing: 11) {
+                Image(systemName: isSelected ? item.activeIcon : item.icon)
+                    .font(.system(size: 14, weight: isSelected ? .semibold : .regular))
+                    .foregroundStyle(isSelected ? store.settings.resolvedAccentColor : .secondary)
+                    .frame(width: 20)
+
+                Text(item.title)
+                    .font(.subheadline.weight(isSelected ? .semibold : .medium))
+                    .foregroundStyle(isSelected ? .primary : .secondary)
+
+                Spacer()
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(
+                isSelected ? store.settings.resolvedAccentColor.opacity(0.13) : Color.clear,
+                in: RoundedRectangle(cornerRadius: 9)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("sidebar.\(item.rawValue)")
+    }
+
+    private func selectSidebarDestination(_ destination: MacSidebarDestination) {
+        if playerCoordinator.presentation == .watchPage {
+            playerCoordinator.minimizeOrNavigateAway(settings: store.settings)
+        }
+        selectedDestination = destination
+        if destination == .subscriptions {
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(40))
+                NotificationCenter.default.post(
+                    name: .smartTubeOpenSection,
+                    object: nil,
+                    userInfo: ["section": BrowseSection.SectionType.subscriptions.rawValue]
+                )
+            }
+        } else if destination == .home {
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(40))
+                NotificationCenter.default.post(
+                    name: .smartTubeOpenSection,
+                    object: nil,
+                    userInfo: ["section": BrowseSection.SectionType.home.rawValue]
+                )
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func destinationView(for destination: MacSidebarDestination) -> some View {
+        switch destination {
+        case .home, .subscriptions:
+            HomeView(api: api)
+        case .library:
+            LibraryView()
+        case .search:
+            SearchView()
+        case .settings:
+            SettingsView()
+        }
+    }
 }
+#endif

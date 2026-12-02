@@ -27,6 +27,8 @@ public struct ChannelView: View {
     @Environment(\.isLandscapeLayout) private var isLandscapeLayout
     #if os(iOS)
     @Environment(PlayerRouter.self) private var playerRouter
+    #elseif os(macOS)
+    @Environment(MacPlayerCoordinator.self) private var macPlayerCoordinator: MacPlayerCoordinator?
     #endif
 
     public init(channelId: String) {
@@ -170,6 +172,8 @@ public struct ChannelView: View {
                             .onTapGesture {
                                 #if os(iOS)
                                 playerRouter.open(video: video, api: api)
+                                #elseif os(macOS)
+                                openChannelVideoOnMac(video)
                                 #else
                                 selectedVideo = video
                                 #endif
@@ -216,6 +220,8 @@ public struct ChannelView: View {
                             .onTapGesture {
                                 #if os(iOS)
                                 playerRouter.open(video: video, api: api)
+                                #elseif os(macOS)
+                                openChannelVideoOnMac(video)
                                 #else
                                 selectedVideo = video
                                 #endif
@@ -246,9 +252,29 @@ public struct ChannelView: View {
     }
 
     private func selectShort(_ video: Video, from videos: [Video]) {
+        #if os(macOS)
+        openChannelVideoOnMac(video)
+        #else
         let idx = videos.firstIndex(where: { $0.id == video.id }) ?? 0
         shortsPresentation = ShortsPresentation(videos: videos, startIndex: idx)
+        #endif
     }
+
+    #if os(macOS)
+    private func openChannelVideoOnMac(_ video: Video) {
+        if let macPlayerCoordinator {
+            macPlayerCoordinator.open(
+                video: video,
+                api: api,
+                settings: store.settings,
+                authToken: auth.accessToken,
+                sapisid: auth.sapisid
+            )
+        } else {
+            selectedVideo = video
+        }
+    }
+    #endif
 
     private func toggleSponsorBlockExclusion(for channel: Channel) {
         if store.settings.sponsorBlockExcludedChannels[channel.id] != nil {

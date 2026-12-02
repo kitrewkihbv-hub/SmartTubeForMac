@@ -20,6 +20,8 @@ public struct HomeView: View {
     @Environment(\.scenePhase) private var scenePhase
     #if os(iOS)
     @Environment(PlayerRouter.self) private var playerRouter
+    #elseif os(macOS)
+    @Environment(MacPlayerCoordinator.self) private var macPlayerCoordinator: MacPlayerCoordinator?
     #endif
 
     // "Home" is always first; its type is .home.
@@ -121,8 +123,8 @@ public struct HomeView: View {
             guard let channelId = note.userInfo?["channelId"] as? String, !channelId.isEmpty else { return }
             channelDestination = ChannelDestination(channelId: channelId)
         }
-        #if os(iOS)
-        // App Intents ("Open Subscriptions in SmartTube"): RootView switches to this tab.
+        #if !os(tvOS)
+        // App Intents / macOS Sidebar ("Subscriptions", "Home", etc.): switch active section.
         // A section hidden in Settings still opens, just without a chip.
         .onReceive(NotificationCenter.default.publisher(for: .smartTubeOpenSection)) { note in
             guard let raw = note.userInfo?["section"] as? String,
@@ -796,12 +798,36 @@ public struct HomeView: View {
             let shorts = groupVideos.filter { $0.isShort }
             let idx = shorts.firstIndex(where: { $0.id == video.id }) ?? 0
             shortsPresentation = ShortsPresentation(videos: shorts, startIndex: idx)
+            #elseif os(macOS)
+            if let macPlayerCoordinator {
+                macPlayerCoordinator.open(
+                    video: video,
+                    api: api,
+                    settings: store.settings,
+                    authToken: auth.accessToken,
+                    sapisid: auth.sapisid
+                )
+            } else {
+                selectedVideo = video
+            }
             #else
             selectedVideo = video
             #endif
         } else {
             #if os(iOS)
             playerRouter.open(video: video, api: api)
+            #elseif os(macOS)
+            if let macPlayerCoordinator {
+                macPlayerCoordinator.open(
+                    video: video,
+                    api: api,
+                    settings: store.settings,
+                    authToken: auth.accessToken,
+                    sapisid: auth.sapisid
+                )
+            } else {
+                selectedVideo = video
+            }
             #else
             selectedVideo = video
             #endif

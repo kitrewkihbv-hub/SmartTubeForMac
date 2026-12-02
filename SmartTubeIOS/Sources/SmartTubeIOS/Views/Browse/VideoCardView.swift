@@ -38,6 +38,9 @@ public struct VideoCardView: View {
     @Environment(\.innerTubeAPI) private var api
     #if os(iOS)
     @Environment(PlayerRouter.self) private var playerRouter
+    #elseif os(macOS)
+    @Environment(MacPlayerCoordinator.self) private var macPlayerCoordinator: MacPlayerCoordinator?
+    @State private var isHoveringCard = false
     #endif
     @State private var localProgress: Double?
     @State private var watchLaterAlert: DownloadAlertItem?
@@ -111,7 +114,12 @@ public struct VideoCardView: View {
             // primary source of the SlowLoad NON_FATAL (4497ms per card on scroll).
             // Mac/tvOS still use AVPlayer and need the pre-warm.
             #if !os(iOS)
-            if !video.isShort
+            #if os(macOS)
+            let shouldPreWarmHLS = !store.settings.useTOSPlayerOnMac
+            #else
+            let shouldPreWarmHLS = true
+            #endif
+            if shouldPreWarmHLS && !video.isShort
                 && YouTubeWebViewHLSExtractor.activePreWarmLoops < YouTubeWebViewHLSExtractor.maxPreWarmLoops
             {
                 YouTubeWebViewHLSExtractor.activePreWarmLoops += 1
@@ -153,6 +161,25 @@ public struct VideoCardView: View {
             #endif
         }
         .contextMenu {
+            #if os(macOS)
+            if let macPlayerCoordinator, store.settings.pipEnabled {
+                Button {
+                    macPlayerCoordinator.open(
+                        video: video,
+                        api: api,
+                        settings: store.settings,
+                        authToken: authService.accessToken,
+                        sapisid: authService.sapisid
+                    )
+                    if !macPlayerCoordinator.isPiPActive {
+                        macPlayerCoordinator.togglePiP()
+                    }
+                    macPlayerCoordinator.minimizeOrNavigateAway(settings: store.settings)
+                } label: {
+                    Label("Play in Picture-in-Picture", systemImage: "pip.enter")
+                }
+            }
+            #endif
             #if !os(tvOS)
             if let shareURL = video.shareURL {
                 ShareLink(item: shareURL) {
@@ -421,7 +448,8 @@ public struct VideoCardView: View {
     // MARK: Grid layout (default)
 
     private var gridLayout: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let radius = store.settings.resolvedCornerRadius
+        return VStack(alignment: .leading, spacing: 8) {
             Color.clear
                 .aspectRatio(16 / 9, contentMode: .fit)
                 .overlay(thumbnailView.clipped())
@@ -430,48 +458,81 @@ public struct VideoCardView: View {
                         watchProgressBar(progress)
                     }
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .clipShape(RoundedRectangle(cornerRadius: radius))
                 .overlay(alignment: .bottomTrailing) {
                     let dur = video.formattedDuration
-                    if !dur.isEmpty { durationBadge(dur) }
+                    if !store.settings.hideDurationBadge && !dur.isEmpty { durationBadge(dur) }
                 }
                 .overlay(alignment: .bottomLeading) {
-                    if let label = uploadDateLabel { durationBadge(label) }
+                    if !store.settings.hidePublishDateInFeed, let label = uploadDateLabel {
+                        durationBadge(label)
+                    }
                 }
                 .overlay(alignment: .topLeading) {
                     if video.isLive { liveBadge }
                 }
                 .overlay(alignment: .topTrailing) {
+                    #if os(macOS)
+                    if isHoveringCard && store.settings.showHoverQuickActions {
+                        macHoverQuickActionsOverlay
+                    } else if WatchLaterMembershipStore.shared.contains(video.id) {
+                        watchLaterSavedBadge
+                    }
+                    #else
                     if WatchLaterMembershipStore.shared.contains(video.id) { watchLaterSavedBadge }
+                    #endif
                 }
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(displayTitle)
-                    .font(.subheadline.weight(.medium))
-                    .lineLimit(2, reservesSpace: true)
-                    .accessibilityIdentifier("video.card.title")
-                Text(video.channelTitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .onTapGesture {
-                        guard let channelId = video.channelId, !channelId.isEmpty else { return }
-                        NotificationCenter.default.post(
-                            name: .openChannel,
-                            object: nil,
-                            userInfo: ["channelId": channelId, "channelTitle": video.channelTitle]
+            HStack(alignment: .top, spacing: 10) {
+                #if os(macOS)
+                if !store.settings.hideChannelAvatarsInFeed && !video.channelTitle.isEmpty {
+                    Circle()
+                        .fill(store.settings.resolvedAccentColor.opacity(0.18))
+                        .frame(width: 30, height: 30)
+                        .overlay(
+                            Text(String(video.channelTitle.prefix(1)).uppercased())
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(store.settings.resolvedAccentColor)
                         )
-                    }
-                    .accessibilityIdentifier("video.card.channelName")
-                HStack(spacing: 4) {
-                    let vc = video.formattedViewCount
-                    if !vc.isEmpty { Text(vc) }
+                        .padding(.top, 2)
                 }
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
+                #endif
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(displayTitle)
+                        .font(.subheadline.weight(.medium))
+                        .lineLimit(2, reservesSpace: true)
+                        .accessibilityIdentifier("video.card.title")
+                    Text(video.channelTitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .onTapGesture {
+                            guard let channelId = video.channelId, !channelId.isEmpty else { return }
+                            NotificationCenter.default.post(
+                                name: .openChannel,
+                                object: nil,
+                                userInfo: ["channelId": channelId, "channelTitle": video.channelTitle]
+                            )
+                        }
+                        .accessibilityIdentifier("video.card.channelName")
+                    if !store.settings.hideViewCountInFeed {
+                        HStack(spacing: 4) {
+                            let vc = video.formattedViewCount
+                            if !vc.isEmpty { Text(vc) }
+                        }
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                    }
+                }
             }
             .padding(.horizontal, 2)
         }
+        #if os(macOS)
+        .scaleEffect(isHoveringCard ? 1.012 : 1.0)
+        .animation(.easeOut(duration: 0.14), value: isHoveringCard)
+        .onHover { isHoveringCard = $0 }
+        #endif
         // #153: without an explicit content shape, SwiftUI's default hit-test area for this
         // compound view can leave gaps (the VStack spacing, padding) untappable — invisible on
         // iOS/tvOS where touches are more forgiving, but very noticeable with a precise mouse
@@ -479,6 +540,49 @@ public struct VideoCardView: View {
         // externally, so it needs this view's own hit-test region to cover its full frame.
         .contentShape(Rectangle())
     }
+
+    #if os(macOS)
+    private var macHoverQuickActionsOverlay: some View {
+        HStack(spacing: 5) {
+            Button {
+                Task { await CurrentQueueStore.shared.append(video) }
+            } label: {
+                Image(systemName: "text.badge.plus")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 26, height: 26)
+                    .background(.black.opacity(0.78), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .help("Add to Queue")
+
+            if store.settings.pipEnabled, let macPlayerCoordinator {
+                Button {
+                    macPlayerCoordinator.open(
+                        video: video,
+                        api: api,
+                        settings: store.settings,
+                        authToken: authService.accessToken,
+                        sapisid: authService.sapisid
+                    )
+                    if !macPlayerCoordinator.isPiPActive {
+                        macPlayerCoordinator.togglePiP()
+                    }
+                    macPlayerCoordinator.minimizeOrNavigateAway(settings: store.settings)
+                } label: {
+                    Image(systemName: "pip.enter")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 26, height: 26)
+                        .background(.black.opacity(0.78), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .help("Open in Picture-in-Picture")
+            }
+        }
+        .padding(6)
+    }
+    #endif
 
     // MARK: Compact (list) layout
 
@@ -592,7 +696,12 @@ public struct VideoCardView: View {
                 #if canImport(WebKit)
                 await BotGuardWebViewRunner.shared.prepare()
                 #if !os(iOS)
-                if !video.isShort {
+                #if os(macOS)
+                let shouldPreWarmThumbHLS = !store.settings.useTOSPlayerOnMac
+                #else
+                let shouldPreWarmThumbHLS = true
+                #endif
+                if shouldPreWarmThumbHLS && !video.isShort {
                     let videoId = video.id
                     while !Task.isCancelled {
                         await YouTubeWebViewHLSExtractor.preWarm(videoId: videoId)

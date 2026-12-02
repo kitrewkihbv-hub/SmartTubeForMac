@@ -22,6 +22,8 @@ public struct LibraryView: View {
     @State private var queueVideosCount: Int = 0
     #if os(iOS)
     @Environment(PlayerRouter.self) private var playerRouter
+    #elseif os(macOS)
+    @Environment(MacPlayerCoordinator.self) private var macPlayerCoordinator: MacPlayerCoordinator?
     #endif
     #if os(tvOS)
     @FocusState private var focusedSection: LibrarySection?
@@ -167,6 +169,18 @@ public struct LibraryView: View {
                                 } else {
                                     #if os(iOS)
                                     playerRouter.open(video: video, api: api)
+                                    #elseif os(macOS)
+                                    if let macPlayerCoordinator {
+                                        macPlayerCoordinator.open(
+                                            video: video,
+                                            api: api,
+                                            settings: store.settings,
+                                            authToken: auth.accessToken,
+                                            sapisid: auth.sapisid
+                                        )
+                                    } else {
+                                        selectedVideo = video
+                                    }
                                     #else
                                     selectedVideo = video
                                     #endif

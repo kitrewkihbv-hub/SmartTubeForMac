@@ -33,6 +33,22 @@ let videoGridColumns = [
     GridItem(.flexible(), spacing: 40),
 ]
 let videoGridRowSpacing: CGFloat = 40
+#elseif os(macOS)
+let videoGridRowSpacing: CGFloat = 18
+
+func videoGridColumns(_ settings: AppSettings, landscape: Bool) -> [GridItem] {
+    let spacing = settings.resolvedGridSpacing
+    if settings.macGridColumns > 0 {
+        return Array(repeating: GridItem(.flexible(), spacing: spacing), count: settings.macGridColumns)
+    }
+    let minWidth: CGFloat
+    switch settings.uiDensity {
+    case .compact: minWidth = 235
+    case .comfortable: minWidth = 275
+    case .spacious: minWidth = 325
+    }
+    return [GridItem(.adaptive(minimum: minWidth, maximum: minWidth + 130), spacing: spacing)]
+}
 #else
 let videoGridRowSpacing: CGFloat = 12
 

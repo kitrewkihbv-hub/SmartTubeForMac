@@ -4,6 +4,11 @@ import CoreFoundation
 import WebKit
 import os
 import SmartTubeIOSCore
+#if canImport(UIKit)
+import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 
 private let tosLog = Logger(subsystem: "com.void.smarttube.app", category: "TOSPlayer")
 
@@ -355,7 +360,19 @@ extension TOSPlayerViewModel {
                 )
                 return
             }
-            guard let image = image, let data = image.pngData() else {
+            #if canImport(UIKit)
+            let pngBytes = image?.pngData()
+            #elseif canImport(AppKit)
+            let pngBytes: Data? = {
+                guard let tiff = image?.tiffRepresentation,
+                    let rep = NSBitmapImageRep(data: tiff)
+                else { return nil }
+                return rep.representation(using: .png, properties: [:])
+            }()
+            #else
+            let pngBytes: Data? = nil
+            #endif
+            guard let data = pngBytes else {
                 tosLog.error("[snapshot] no image/PNG data returned")
                 completion?(false)
                 CFNotificationCenterPostNotification(

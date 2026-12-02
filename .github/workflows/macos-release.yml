@@ -1,0 +1,72 @@
+name: Build macOS App & DMG
+
+on:
+  push:
+    branches:
+      - master
+      - main
+      - "arena/**"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    name: Build SmartTube.app (.zip & .dmg)
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select latest Xcode
+        run: |
+          LATEST_XCODE="$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -1)"
+          echo "Using Xcode: $LATEST_XCODE"
+          sudo xcode-select -s "$LATEST_XCODE"
+          xcodebuild -version
+          swift --version
+
+      - name: Cache SwiftPM packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm
+          key: macos-spm-${{ runner.os }}-${{ hashFiles('**/Package.resolved', 'SmartTubeIOS/Package.swift') }}
+
+      - name: Build SmartTube-macOS.app.zip and SmartTube-macOS.dmg
+        run: ./scripts/build-macos-release.sh
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: SmartTube-macOS-Release
+          path: |
+            releases/SmartTube-macOS.app.zip
+            releases/SmartTube-macOS.dmg
+            releases/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Publish / Update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v5.1-morphe-macos"
+          TITLE="SmartTube for macOS — Morphe Overhaul"
+          NOTES=$'### SmartTube for macOS (Morphe Edition)\n\nChoose whichever install style you prefer:\n- **`SmartTube-macOS.app.zip`** *(BoringNotch style)* — Unzip and drag `SmartTube.app` straight into `/Applications`.\n- **`SmartTube-macOS.dmg`** — Open the disk image and drag `SmartTube` onto `Applications`.\n\n> **First Launch Tip (macOS Gatekeeper):** Because this open-source build is ad-hoc signed, if macOS blocks first launch, run:\n> ```bash\n> xattr -cr /Applications/SmartTube.app\n> ```\n> or go to **System Settings → Privacy & Security → Open Anyway**.'
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              releases/SmartTube-macOS.app.zip \
+              releases/SmartTube-macOS.dmg \
+              releases/SHA256SUMS.txt \
+              --clobber
+          else
+            gh release create "$TAG" \
+              releases/SmartTube-macOS.app.zip \
+              releases/SmartTube-macOS.dmg \
+              releases/SHA256SUMS.txt \
+              --target "${{ github.sha }}" \
+              --title "$TITLE" \
+              --notes "$NOTES"
+          fi

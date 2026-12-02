@@ -10,20 +10,28 @@ public struct SearchView: View {
     @Environment(SearchViewModel.self) private var vm
     @Environment(\.innerTubeAPI) private var api
     @Environment(SettingsStore.self) private var store
+    @Environment(AuthService.self) private var auth
     @State private var selectedVideo: Video?
     @State private var channelDestination: ChannelDestination?
     @State private var showFilterSheet = false
     @FocusState private var isSearchFocused: Bool
     #if os(iOS)
     @Environment(PlayerRouter.self) private var playerRouter
+    #elseif os(macOS)
+    @Environment(MacPlayerCoordinator.self) private var macPlayerCoordinator: MacPlayerCoordinator?
     #endif
 
     public init() {}
 
     public var body: some View {
         VStack(spacing: 0) {
+            #if os(macOS)
+            macSearchFilterToolbar
+            Divider()
+            #else
             searchBar
             Divider()
+            #endif
             if !vm.query.isEmpty {
                 filterChipsRow
             }
@@ -76,6 +84,44 @@ public struct SearchView: View {
     }
 
     // MARK: - Search bar
+
+    #if os(macOS)
+    private var macSearchFilterToolbar: some View {
+        HStack(spacing: 8) {
+            ForEach(SearchFilter.SortOrder.allCases, id: \.self) { order in
+                let isSelected = vm.filter.sortOrder == order
+                Button {
+                    var updated = vm.filter
+                    updated.sortOrder = order
+                    vm.applyFilter(updated)
+                } label: {
+                    Text(order.label)
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(
+                            isSelected ? store.settings.resolvedAccentColor : Color.primary.opacity(0.07),
+                            in: Capsule()
+                        )
+                        .foregroundStyle(isSelected ? Color.white : Color.primary)
+                }
+                .buttonStyle(.plain)
+            }
+            Spacer()
+            Button {
+                showFilterSheet = true
+            } label: {
+                Label("Filters", systemImage: vm.filter.isDefault ? "slider.horizontal.3" : "line.3.horizontal.decrease.circle.fill")
+                    .font(.caption.weight(.semibold))
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .accessibilityIdentifier("search.filterButton")
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 10)
+    }
+    #endif
 
     private var searchBar: some View {
         @Bindable var vm = vm
@@ -189,6 +235,18 @@ public struct SearchView: View {
                         let toPlay = await CurrentQueueStore.shared.videoAt(index: startIdx) ?? video
                         #if os(iOS)
                         playerRouter.open(video: toPlay, api: api)
+                        #elseif os(macOS)
+                        if let macPlayerCoordinator {
+                            macPlayerCoordinator.open(
+                                video: toPlay,
+                                api: api,
+                                settings: store.settings,
+                                authToken: auth.accessToken,
+                                sapisid: auth.sapisid
+                            )
+                        } else {
+                            selectedVideo = toPlay
+                        }
                         #else
                         selectedVideo = toPlay
                         #endif

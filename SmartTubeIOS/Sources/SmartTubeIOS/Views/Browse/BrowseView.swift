@@ -18,6 +18,8 @@ public struct BrowseView: View {
     @State private var showError = false
     #if os(iOS)
     @Environment(PlayerRouter.self) private var playerRouter
+    #elseif os(macOS)
+    @Environment(MacPlayerCoordinator.self) private var macPlayerCoordinator: MacPlayerCoordinator?
     #endif
 
     public init() {}
@@ -110,12 +112,30 @@ public struct BrowseView: View {
         if vm.currentSection.type == .playlists {
             selectedPlaylist = video
         } else if video.isShort {
+            #if os(macOS)
+            macPlayerCoordinator?.open(
+                video: video,
+                api: api,
+                settings: settings.settings,
+                authToken: auth.accessToken,
+                sapisid: auth.sapisid
+            )
+            #else
             let shorts = groupVideos.filter { $0.isShort }
             let idx = shorts.firstIndex(where: { $0.id == video.id }) ?? 0
             shortsPresentation = ShortsPresentation(videos: shorts, startIndex: idx)
+            #endif
         } else {
             #if os(iOS)
             playerRouter.open(video: video, api: api)
+            #elseif os(macOS)
+            macPlayerCoordinator?.open(
+                video: video,
+                api: api,
+                settings: settings.settings,
+                authToken: auth.accessToken,
+                sapisid: auth.sapisid
+            )
             #else
             selectedVideo = video
             #endif

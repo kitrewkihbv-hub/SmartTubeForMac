@@ -38,6 +38,13 @@ public final class AuthService {
     public internal(set) var channels: [YouTubeChannel] = []
     /// Selected Brand Account; nil = primary account. Mirrored into ActiveChannel.shared.
     public internal(set) var activePageId: String?
+    /// Persisted vault of signed-in Google/YouTube accounts for 1-click switching without signing out.
+    public internal(set) var savedAccounts: [SavedAccount] = []
+    /// Identifier of the currently active `SavedAccount` in `savedAccounts`.
+    public internal(set) var activeAccountId: String?
+    /// True while adding an additional account from `SignInView`.
+    public internal(set) var isAddingAnotherAccount: Bool = false
+    var previousAccountBeforeAdd: SavedAccount?
     public var error: Error?
 
     /// Non-nil while waiting for the user to enter the code at youtube.com/activate.
@@ -193,6 +200,7 @@ public final class AuthService {
         pendingActivation = nil
         currentDeviceCode = nil
         currentCreds = nil
+        restorePreviousAccountAfterCancelledAdd()
     }
 
     /// Call when the app returns to the foreground while a sign-in is in progress.
@@ -234,10 +242,15 @@ public final class AuthService {
         tokenRefreshTask = nil
         accessToken = nil
         sapisid = nil
+        gaiaId = nil
         refreshToken = nil
         tokenExpiry = nil
         accountName = nil
         accountAvatarURL = nil
+        activeAccountId = nil
+        isAddingAnotherAccount = false
+        previousAccountBeforeAdd = nil
+        SavedAccountStore.saveActiveAccountId(nil)
         resetChannels()
         isSignedIn = false
         pendingActivation = nil

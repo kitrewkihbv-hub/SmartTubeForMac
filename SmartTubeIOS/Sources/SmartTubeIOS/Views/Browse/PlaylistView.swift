@@ -20,6 +20,8 @@ public struct PlaylistView: View {
     @State private var channelDestination: ChannelDestination?
     #if os(iOS)
     @Environment(PlayerRouter.self) private var playerRouter
+    #elseif os(macOS)
+    @Environment(MacPlayerCoordinator.self) private var macPlayerCoordinator: MacPlayerCoordinator?
     #endif
 
     public init(playlistId: String, playlistTitle: String, api: InnerTubeAPI) {
@@ -128,6 +130,21 @@ public struct PlaylistView: View {
                                     let toPlay = await CurrentQueueStore.shared.videoAt(index: startIdx) ?? video
                                     playerRouter.open(video: toPlay, api: api)
                                 }
+                                #elseif os(macOS)
+                                Task { @MainActor in
+                                    let captured = displayVideos
+                                    await CurrentQueueStore.shared.replaceAll(with: captured)
+                                    let startIdx =
+                                        video.playlistIndex ?? captured.firstIndex(where: { $0.id == video.id }) ?? 0
+                                    let toPlay = await CurrentQueueStore.shared.videoAt(index: startIdx) ?? video
+                                    macPlayerCoordinator?.open(
+                                        video: toPlay,
+                                        api: api,
+                                        settings: store.settings,
+                                        authToken: auth.accessToken,
+                                        sapisid: auth.sapisid
+                                    )
+                                }
                                 #else
                                 selectedVideo = video
                                 #endif
@@ -197,6 +214,21 @@ public struct PlaylistView: View {
                                         video.playlistIndex ?? captured.firstIndex(where: { $0.id == video.id }) ?? 0
                                     let toPlay = await CurrentQueueStore.shared.videoAt(index: startIdx) ?? video
                                     playerRouter.open(video: toPlay, api: api)
+                                }
+                                #elseif os(macOS)
+                                Task { @MainActor in
+                                    let captured = displayVideos
+                                    await CurrentQueueStore.shared.replaceAll(with: captured)
+                                    let startIdx =
+                                        video.playlistIndex ?? captured.firstIndex(where: { $0.id == video.id }) ?? 0
+                                    let toPlay = await CurrentQueueStore.shared.videoAt(index: startIdx) ?? video
+                                    macPlayerCoordinator?.open(
+                                        video: toPlay,
+                                        api: api,
+                                        settings: store.settings,
+                                        authToken: auth.accessToken,
+                                        sapisid: auth.sapisid
+                                    )
                                 }
                                 #else
                                 Task { @MainActor in

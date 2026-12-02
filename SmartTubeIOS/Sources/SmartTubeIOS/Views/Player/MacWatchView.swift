@@ -1,0 +1,458 @@
+#if os(macOS)
+import AppKit
+import AVKit
+import SmartTubeIOSCore
+import SwiftUI
+
+// MARK: - MacWatchView
+
+/// Full YouTube-style desktop Watch Page for macOS with customizable Theater Mode,
+/// Ambient Cinema Glow, PiP, Mini-Player, Action Bar, Description, Comments, and Chat/Up-Next side panel.
+struct MacWatchView: View {
+    @Bindable var coordinator: MacPlayerCoordinator
+    let onOpenChannel: (String) -> Void
+    let onMinimizeToBrowse: () -> Void
+
+    @Environment(SettingsStore.self) var store
+    @Environment(AuthService.self) var auth
+    @Environment(\.innerTubeAPI) var api
+    @Environment(\.colorScheme) var colorScheme
+
+    @State var isDescriptionExpanded = false
+    @State var selectedRightTab: AppSettings.WatchRightPanelTab = .upNext
+    @State var isChannelFollowed = false
+    @State var playlistPickerMode: PlaylistPickerSheet.Mode?
+    @State var statusBannerText: String?
+
+    var body: some View {
+        GeometryReader { geo in
+            if coordinator.isFullWindowCinema {
+                fullWindowCinemaBody
+            } else {
+                let isWide = geo.size.width >= 960
+                let showSidePanel = !store.settings.zenModeEnabled
+                    && (store.settings.showRelatedVideosPanel || store.settings.showLiveChatPanel)
+                if coordinator.isTheaterMode || !isWide {
+                    theaterOrCompactLayout(
+                        viewportSize: geo.size,
+                        showSidePanel: showSidePanel,
+                        isWide: isWide
+                    )
+                } else {
+                    standardTwoColumnLayout(viewportSize: geo.size, showSidePanel: showSidePanel)
+                }
+            }
+        }
+        .environment(
+            \.openURL,
+            OpenURLAction { url in
+                if url.scheme == "smarttube", url.host == "seek",
+                    let sec = Double(url.lastPathComponent)
+                {
+                    coordinator.seek(to: sec)
+                    return .handled
+                }
+                return .systemAction
+            }
+        )
+        .onAppear {
+            isDescriptionExpanded = store.settings.autoExpandDescription
+            selectedRightTab = store.settings.defaultRightPanelTab
+        }
+        .onChange(of: coordinator.currentVideo?.id) { _, _ in
+            isDescriptionExpanded = store.settings.autoExpandDescription
+        }
+        .onChange(of: coordinator.tosVM?.playerError) { _, err in
+            if let err, err.isFatal {
+                coordinator.fallbackToStandardEngineIfNeeded()
+            }
+        }
+        .task(id: coordinator.displayChannelId) {
+            if let channelId = coordinator.displayChannelId, !channelId.isEmpty {
+                isChannelFollowed = await LocalSubscriptionStore.shared.isFollowing(channelId)
+            } else {
+                isChannelFollowed = false
+            }
+        }
+        .sheet(item: $playlistPickerMode) { mode in
+            if let video = coordinator.currentVideo {
+                PlaylistPickerSheet(
+                    mode: mode,
+                    video: video,
+                    sourcePlaylistId: video.playlistId,
+                    api: api
+                ) { result in
+                    if case .success(let info) = result {
+                        flashBanner("Saved to \(info.title)")
+                    }
+                }
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if let statusBannerText {
+                Text(statusBannerText)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 9)
+                    .background(.black.opacity(0.82), in: Capsule())
+                    .padding(.bottom, 20)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .onExitCommand {
+            if coordinator.isFullWindowCinema {
+                coordinator.isFullWindowCinema = false
+            } else if coordinator.isTheaterMode {
+                coordinator.isTheaterMode = false
+            } else {
+                onMinimizeToBrowse()
+            }
+        }
+    }
+
+    // MARK: - Layouts
+
+    private func standardTwoColumnLayout(viewportSize: CGSize, showSidePanel: Bool) -> some View {
+        let rightWidth: CGFloat = showSidePanel ? min(410, max(340, viewportSize.width * 0.31)) : 0
+        return HStack(alignment: .top, spacing: 20) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    videoPlayerStage(cornerRadius: store.settings.resolvedCornerRadius + 2)
+                        .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                    watchPrimaryMetadataSection
+                    descriptionAndChaptersCard
+                    if store.settings.showCommentsSection && !store.settings.zenModeEnabled {
+                        commentsCard
+                    }
+                }
+                .padding(.leading, 22)
+                .padding(.trailing, showSidePanel ? 4 : 22)
+                .padding(.vertical, 18)
+            }
+
+            if showSidePanel {
+                MacWatchRightPanelView(
+                    coordinator: coordinator,
+                    selectedTab: $selectedRightTab
+                )
+                .frame(width: rightWidth)
+                .padding(.trailing, 20)
+                .padding(.vertical, 18)
+            }
+        }
+    }
+
+    private func theaterOrCompactLayout(
+        viewportSize: CGSize,
+        showSidePanel: Bool,
+        isWide: Bool
+    ) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                ZStack {
+                    Color.black.opacity(0.92)
+                    let stageRadius = coordinator.isTheaterMode ? 0 : store.settings.resolvedCornerRadius
+                    videoPlayerStage(cornerRadius: stageRadius)
+                        .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                        .frame(maxHeight: max(320, viewportSize.height * 0.68))
+                }
+                .frame(maxWidth: .infinity)
+
+                if isWide && showSidePanel {
+                    HStack(alignment: .top, spacing: 20) {
+                        VStack(alignment: .leading, spacing: 16) {
+                            watchPrimaryMetadataSection
+                            descriptionAndChaptersCard
+                            if store.settings.showCommentsSection && !store.settings.zenModeEnabled {
+                                commentsCard
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                        MacWatchRightPanelView(
+                            coordinator: coordinator,
+                            selectedTab: $selectedRightTab
+                        )
+                        .frame(width: 390, height: 680)
+                    }
+                    .padding(.horizontal, 22)
+                    .padding(.bottom, 24)
+                } else {
+                    VStack(alignment: .leading, spacing: 16) {
+                        watchPrimaryMetadataSection
+                        descriptionAndChaptersCard
+                        if showSidePanel {
+                            MacWatchRightPanelView(
+                                coordinator: coordinator,
+                                selectedTab: $selectedRightTab
+                            )
+                            .frame(height: 520)
+                        }
+                        if store.settings.showCommentsSection && !store.settings.zenModeEnabled {
+                            commentsCard
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 24)
+                }
+            }
+        }
+    }
+
+    private var fullWindowCinemaBody: some View {
+        ZStack(alignment: .topTrailing) {
+            Color.black.ignoresSafeArea()
+            videoPlayerStage(cornerRadius: 0)
+                .ignoresSafeArea()
+            HStack(spacing: 8) {
+                Button {
+                    coordinator.togglePiP()
+                } label: {
+                    Label("PiP", systemImage: "pip.enter")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(.ultraThinMaterial, in: Capsule())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    coordinator.isFullWindowCinema = false
+                } label: {
+                    Label("Exit Full Window", systemImage: "arrow.down.right.and.arrow.up.left")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(.ultraThinMaterial, in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(18)
+        }
+    }
+
+    // MARK: - Player Stage + Ambient Cinema Glow
+
+    @ViewBuilder
+    private func videoPlayerStage(cornerRadius: CGFloat) -> some View {
+        ZStack {
+            let ambientThumb = coordinator.currentVideo?.highQualityThumbnailURL
+                ?? coordinator.currentVideo?.thumbnailURL
+            if store.settings.ambientModeEnabled && !coordinator.isFullWindowCinema,
+                let thumb = ambientThumb
+            {
+                AsyncImage(url: thumb) { phase in
+                    if case .success(let img) = phase {
+                        img.resizable()
+                            .scaledToFill()
+                            .blur(radius: 56)
+                            .opacity(colorScheme == .dark ? 0.50 : 0.25)
+                            .scaleEffect(1.08)
+                    }
+                }
+                .allowsHitTesting(false)
+            }
+
+            ZStack {
+                Color.black
+
+                if coordinator.isPiPActive {
+                    VStack(spacing: 12) {
+                        Image(systemName: "pip.fill")
+                            .font(.system(size: 38))
+                            .foregroundStyle(.white.opacity(0.8))
+                        Text("Playing in Picture-in-Picture")
+                            .font(.headline)
+                            .foregroundStyle(.white)
+                        Button("Bring Video Back Here") {
+                            coordinator.togglePiP()
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                } else if coordinator.isUsingTOSPlayer, let tosVM = coordinator.tosVM {
+                    YouTubeWebPlayerView(
+                        webView: tosVM.webView,
+                        reattachToken: coordinator.webViewReattachToken
+                    )
+                    if let seg = tosVM.currentToastSegment {
+                        sponsorToastButton(
+                            title: "Skip \(seg.category.displayName)",
+                            icon: "forward.fill"
+                        ) {
+                            tosVM.seekTo(seg.end)
+                            tosVM.currentToastSegment = nil
+                        }
+                    }
+                    if let autoSeg = tosVM.recentAutoSkip {
+                        sponsorToastButton(
+                            title: "Skipped \(autoSeg.category.displayName) — Undo",
+                            icon: "arrow.uturn.backward"
+                        ) {
+                            tosVM.undoAutoSkip()
+                        }
+                    }
+                } else if let avVM = coordinator.avVM {
+                    VideoPlayer(player: avVM.player)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius)
+                    .strokeBorder(.white.opacity(cornerRadius > 0 ? 0.10 : 0), lineWidth: 1)
+            )
+            .shadow(color: .black.opacity(0.28), radius: 18, y: 8)
+        }
+    }
+
+    private func sponsorToastButton(
+        title: String,
+        icon: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        VStack {
+            Spacer()
+            HStack {
+                Spacer()
+                Button(action: action) {
+                    Label(title, systemImage: icon)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(.ultraThinMaterial, in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.trailing, 18)
+            .padding(.bottom, 54)
+        }
+    }
+
+    // MARK: - Title, Channel & Action Bar
+
+    private var watchPrimaryMetadataSection: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(coordinator.displayTitle)
+                .font(.title2.weight(.bold))
+                .foregroundStyle(.primary)
+                .textSelection(.enabled)
+
+            HStack(alignment: .center, spacing: 12) {
+                Button {
+                    if let cid = coordinator.displayChannelId, !cid.isEmpty {
+                        onOpenChannel(cid)
+                    }
+                } label: {
+                    let chName = coordinator.displayChannelTitle.isEmpty
+                        ? "YouTube Channel"
+                        : coordinator.displayChannelTitle
+                    HStack(spacing: 10) {
+                        AsyncImage(url: coordinator.watchDetails?.channelAvatarURL) { phase in
+                            if case .success(let image) = phase {
+                                image.resizable().scaledToFill()
+                            } else {
+                                Circle()
+                                    .fill(store.settings.resolvedAccentColor.opacity(0.2))
+                                    .overlay(
+                                        Text(String(chName.prefix(1)).uppercased())
+                                            .font(.subheadline.weight(.bold))
+                                            .foregroundStyle(store.settings.resolvedAccentColor)
+                                    )
+                            }
+                        }
+                        .frame(width: 40, height: 40)
+                        .clipShape(Circle())
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(chName)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            if let subs = coordinator.watchDetails?.subscriberCountText, !subs.isEmpty {
+                                Text(subs)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if let cid = coordinator.displayChannelId, !cid.isEmpty {
+                    Button {
+                        toggleFollowChannel(id: cid)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: isChannelFollowed ? "bell.fill" : "plus")
+                                .font(.caption.weight(.bold))
+                            Text(isChannelFollowed ? "Following" : "Subscribe")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(
+                            isChannelFollowed
+                                ? Color.primary.opacity(0.10)
+                                : (colorScheme == .dark ? Color.white : Color.black),
+                            in: Capsule()
+                        )
+                        .foregroundStyle(
+                            isChannelFollowed
+                                ? Color.primary
+                                : (colorScheme == .dark ? Color.black : Color.white)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Spacer(minLength: 8)
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    likeDislikeSegmentedPill
+                    speedSelectorPill
+                    transportPills
+                    if store.settings.pipEnabled {
+                        actionPillButton(
+                            title: coordinator.isPiPActive ? "Exit PiP" : "PiP",
+                            icon: coordinator.isPiPActive ? "pip.exit" : "pip.enter",
+                            isActive: coordinator.isPiPActive
+                        ) {
+                            coordinator.togglePiP()
+                        }
+                    }
+                    if store.settings.miniPlayerEnabled {
+                        actionPillButton(title: "Mini", icon: "rectangle.bottomhalf.inset.filled") {
+                            onMinimizeToBrowse()
+                        }
+                    }
+                    actionPillButton(
+                        title: "Theater",
+                        icon: "rectangle.inset.filled",
+                        isActive: coordinator.isTheaterMode
+                    ) {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            coordinator.isTheaterMode.toggle()
+                        }
+                    }
+                    actionPillButton(
+                        title: "Cinema",
+                        icon: "arrow.up.left.and.arrow.down.right"
+                    ) {
+                        coordinator.isFullWindowCinema = true
+                    }
+                    saveMenuPill
+                    shareMenuPill
+                    moreOptionsMenuPill
+                }
+                .padding(.vertical, 2)
+            }
+        }
+    }
+}
+#endif

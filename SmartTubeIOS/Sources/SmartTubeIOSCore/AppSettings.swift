@@ -177,6 +177,47 @@ public struct AppSettings: Codable {
     /// Opt-in experiment — has no effect on tvOS.
     public var useTOSPlayerOnMac: Bool
 
+    // MARK: Morphe Appearance & Customization
+    /// When `true`, `customAccentHex` overrides the preset `accentColor`.
+    public var useCustomAccentColor: Bool
+    /// Hex string (e.g. `"#FF0033"`) for a custom Morphe accent color.
+    public var customAccentHex: String
+    /// Surface palette style applied across main views, sidebar, and watch page.
+    public var surfaceStyle: SurfaceStyle
+    /// Thumbnail and card corner rounding preset.
+    public var cardCornerStyle: CardCornerStyle
+    /// Content spacing and typography density preset.
+    public var uiDensity: UIDensity
+    /// When `true` on macOS, grid column count adapts automatically to window width.
+    public var macAutoGridColumns: Bool
+    /// Fixed desktop column count (`1...6`) when `macAutoGridColumns` is `false`.
+    public var macGridColumns: Int
+    /// Enables smooth card hover elevation and subtle accent border glow on macOS.
+    public var cardHoverEffectsEnabled: Bool
+    /// Enables dynamic blurred cinema glow behind the video player.
+    public var ambientModeEnabled: Bool
+
+    // MARK: Morphe Feed De-Clutter Tweaks
+    public var hideMixesAndPlaylists: Bool
+    public var hideChannelAvatarInFeed: Bool
+    public var hideViewCountInFeed: Bool
+    public var hidePublishDateInFeed: Bool
+    public var hideDurationBadge: Bool
+    public var showWatchProgressOnCards: Bool
+    public var showQuickActionsOnHover: Bool
+
+    // MARK: Morphe Watch Page & Player Tweaks
+    public var defaultTheaterMode: Bool
+    public var autoExpandDescription: Bool
+    public var showReturnDislikeEstimate: Bool
+    public var showCommentsSection: Bool
+    public var showLiveChatPanel: Bool
+    public var showRelatedVideosPanel: Bool
+    public var defaultRightPanelTab: WatchRightPanelTab
+    public var customPlaybackSpeedsEnabled: Bool
+    public var autoPiPOnNavigateAway: Bool
+    public var zenModeEnabled: Bool
+
     // Note: there is no `useTOSPlayerOnIOS` setting. The TOS-compliant player is
     // always used on iOS (PlayerRouter.open(), gated #if os(iOS)) — see
     // SettingsStore.useTOSPlayerOnIOS, which is a non-persisted, hardcoded-true
@@ -196,10 +237,61 @@ public struct AppSettings: Codable {
     /// Canonical ordered list of selectable playback speeds — single source of truth.
     public static let availableSpeeds: [Double] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
 
+    /// Extended Morphe playback speeds including fine steps and up to 4×.
+    public static let extendedSpeeds: [Double] = [
+        0.25, 0.5, 0.75, 0.9, 1.0, 1.1, 1.25, 1.35, 1.5, 1.75, 2.0, 2.25, 2.5, 3.0, 3.5, 4.0,
+    ]
+
+    /// Returns either the extended Morphe speed list or standard speeds.
+    public var effectiveAvailableSpeeds: [Double] {
+        customPlaybackSpeedsEnabled ? Self.extendedSpeeds : Self.availableSpeeds
+    }
+
     /// Canonical ordered list of selectable seek-interval values (seconds) — used by Stepper on iOS and Picker on tvOS.
     public static let availableSeekOptions: [Int] = [5, 10, 15, 20, 30, 45, 60]
 
     public static let availableGridColumnCounts: ClosedRange<Int> = 1...3
+    public static let availableMacGridColumnCounts: ClosedRange<Int> = 1...6
+
+    /// Surface backdrop preset inspired by custom YouTube/Morphe themes.
+    public enum SurfaceStyle: String, Codable, CaseIterable, Sendable {
+        case defaultSurface = "Default"
+        case oledBlack = "Pure OLED Black"
+        case midnightBlue = "Midnight Slate"
+        case warmCharcoal = "Warm Espresso"
+        case amethystDark = "Morphe Amethyst"
+        case crimsonObsidian = "Crimson Obsidian"
+    }
+
+    /// Corner rounding preset for thumbnails, player frame, and cards.
+    public enum CardCornerStyle: String, Codable, CaseIterable, Sendable {
+        case sharp = "Sharp"
+        case rounded = "Rounded"
+        case extraRounded = "Pill / Extra Rounded"
+
+        public var radius: Double {
+            switch self {
+            case .sharp: return 4
+            case .rounded: return 12
+            case .extraRounded: return 18
+            }
+        }
+    }
+
+    /// Spacing and card sizing preset.
+    public enum UIDensity: String, Codable, CaseIterable, Sendable {
+        case compact = "Compact"
+        case comfortable = "Comfortable"
+        case spacious = "Spacious"
+    }
+
+    /// Default active tab in the right-hand Watch Page panel.
+    public enum WatchRightPanelTab: String, Codable, CaseIterable, Sendable {
+        case upNext = "Up Next"
+        case chat = "Chat Viewer"
+        case queue = "Queue"
+        case chapters = "Chapters"
+    }
 
     /// `.system` keeps the `AccentColor` asset from the app bundle.
     public enum AccentColorChoice: String, Codable, CaseIterable, Sendable {
@@ -318,6 +410,32 @@ public struct AppSettings: Codable {
         #else
         useTOSPlayerOnMac = false
         #endif
+        useCustomAccentColor = false
+        customAccentHex = "#FF2D55"
+        surfaceStyle = .defaultSurface
+        cardCornerStyle = .rounded
+        uiDensity = .comfortable
+        macAutoGridColumns = true
+        macGridColumns = 4
+        cardHoverEffectsEnabled = true
+        ambientModeEnabled = true
+        hideMixesAndPlaylists = false
+        hideChannelAvatarInFeed = false
+        hideViewCountInFeed = false
+        hidePublishDateInFeed = false
+        hideDurationBadge = false
+        showWatchProgressOnCards = true
+        showQuickActionsOnHover = true
+        defaultTheaterMode = false
+        autoExpandDescription = false
+        showReturnDislikeEstimate = true
+        showCommentsSection = true
+        showLiveChatPanel = true
+        showRelatedVideosPanel = true
+        defaultRightPanelTab = .upNext
+        customPlaybackSpeedsEnabled = false
+        autoPiPOnNavigateAway = false
+        zenModeEnabled = false
         settingsVersion = 1
     }
 }
@@ -391,6 +509,32 @@ extension AppSettings {
         case preferH264
         case iCloudSyncEnabled
         case useTOSPlayerOnMac
+        case useCustomAccentColor
+        case customAccentHex
+        case surfaceStyle
+        case cardCornerStyle
+        case uiDensity
+        case macAutoGridColumns
+        case macGridColumns
+        case cardHoverEffectsEnabled
+        case ambientModeEnabled
+        case hideMixesAndPlaylists
+        case hideChannelAvatarInFeed
+        case hideViewCountInFeed
+        case hidePublishDateInFeed
+        case hideDurationBadge
+        case showWatchProgressOnCards
+        case showQuickActionsOnHover
+        case defaultTheaterMode
+        case autoExpandDescription
+        case showReturnDislikeEstimate
+        case showCommentsSection
+        case showLiveChatPanel
+        case showRelatedVideosPanel
+        case defaultRightPanelTab
+        case customPlaybackSpeedsEnabled
+        case autoPiPOnNavigateAway
+        case zenModeEnabled
     }
 
     public init(from decoder: Decoder) throws {
@@ -458,5 +602,47 @@ extension AppSettings {
         preferH264 = c.safeDecode(Bool.self, forKey: .preferH264, default: d.preferH264)
         iCloudSyncEnabled = c.safeDecode(Bool.self, forKey: .iCloudSyncEnabled, default: d.iCloudSyncEnabled)
         useTOSPlayerOnMac = c.safeDecode(Bool.self, forKey: .useTOSPlayerOnMac, default: d.useTOSPlayerOnMac)
+        useCustomAccentColor = c.safeDecode(
+            Bool.self, forKey: .useCustomAccentColor, default: d.useCustomAccentColor)
+        customAccentHex = c.safeDecode(String.self, forKey: .customAccentHex, default: d.customAccentHex)
+        surfaceStyle = c.safeDecode(SurfaceStyle.self, forKey: .surfaceStyle, default: d.surfaceStyle)
+        cardCornerStyle = c.safeDecode(CardCornerStyle.self, forKey: .cardCornerStyle, default: d.cardCornerStyle)
+        uiDensity = c.safeDecode(UIDensity.self, forKey: .uiDensity, default: d.uiDensity)
+        macAutoGridColumns = c.safeDecode(Bool.self, forKey: .macAutoGridColumns, default: d.macAutoGridColumns)
+        let macCols = Self.availableMacGridColumnCounts
+        macGridColumns = min(
+            max(c.safeDecode(Int.self, forKey: .macGridColumns, default: d.macGridColumns), macCols.lowerBound),
+            macCols.upperBound)
+        cardHoverEffectsEnabled = c.safeDecode(
+            Bool.self, forKey: .cardHoverEffectsEnabled, default: d.cardHoverEffectsEnabled)
+        ambientModeEnabled = c.safeDecode(Bool.self, forKey: .ambientModeEnabled, default: d.ambientModeEnabled)
+        hideMixesAndPlaylists = c.safeDecode(
+            Bool.self, forKey: .hideMixesAndPlaylists, default: d.hideMixesAndPlaylists)
+        hideChannelAvatarInFeed = c.safeDecode(
+            Bool.self, forKey: .hideChannelAvatarInFeed, default: d.hideChannelAvatarInFeed)
+        hideViewCountInFeed = c.safeDecode(Bool.self, forKey: .hideViewCountInFeed, default: d.hideViewCountInFeed)
+        hidePublishDateInFeed = c.safeDecode(
+            Bool.self, forKey: .hidePublishDateInFeed, default: d.hidePublishDateInFeed)
+        hideDurationBadge = c.safeDecode(Bool.self, forKey: .hideDurationBadge, default: d.hideDurationBadge)
+        showWatchProgressOnCards = c.safeDecode(
+            Bool.self, forKey: .showWatchProgressOnCards, default: d.showWatchProgressOnCards)
+        showQuickActionsOnHover = c.safeDecode(
+            Bool.self, forKey: .showQuickActionsOnHover, default: d.showQuickActionsOnHover)
+        defaultTheaterMode = c.safeDecode(Bool.self, forKey: .defaultTheaterMode, default: d.defaultTheaterMode)
+        autoExpandDescription = c.safeDecode(
+            Bool.self, forKey: .autoExpandDescription, default: d.autoExpandDescription)
+        showReturnDislikeEstimate = c.safeDecode(
+            Bool.self, forKey: .showReturnDislikeEstimate, default: d.showReturnDislikeEstimate)
+        showCommentsSection = c.safeDecode(Bool.self, forKey: .showCommentsSection, default: d.showCommentsSection)
+        showLiveChatPanel = c.safeDecode(Bool.self, forKey: .showLiveChatPanel, default: d.showLiveChatPanel)
+        showRelatedVideosPanel = c.safeDecode(
+            Bool.self, forKey: .showRelatedVideosPanel, default: d.showRelatedVideosPanel)
+        defaultRightPanelTab = c.safeDecode(
+            WatchRightPanelTab.self, forKey: .defaultRightPanelTab, default: d.defaultRightPanelTab)
+        customPlaybackSpeedsEnabled = c.safeDecode(
+            Bool.self, forKey: .customPlaybackSpeedsEnabled, default: d.customPlaybackSpeedsEnabled)
+        autoPiPOnNavigateAway = c.safeDecode(
+            Bool.self, forKey: .autoPiPOnNavigateAway, default: d.autoPiPOnNavigateAway)
+        zenModeEnabled = c.safeDecode(Bool.self, forKey: .zenModeEnabled, default: d.zenModeEnabled)
     }
 }

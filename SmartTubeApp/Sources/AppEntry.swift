@@ -60,7 +60,21 @@ struct AppEntry: App {
         // methods know to skip Crashlytics.crashlytics() instead of hitting the fatal
         // "default app not configured" error.
         let settingsStore = SettingsStore()
-        CrashlyticsLogger.isEnabled = !settingsStore.settings.disableAnalytics
+        let hasValidFirebaseConfig: Bool = {
+            guard
+                let path = Bundle.main.path(forResource: "GoogleService-Info", ofType: "plist"),
+                let dict = NSDictionary(contentsOfFile: path) as? [String: Any],
+                let apiKey = dict["API_KEY"] as? String,
+                let appId = dict["GOOGLE_APP_ID"] as? String,
+                !apiKey.isEmpty,
+                !apiKey.hasPrefix("YOUR_"),
+                !appId.contains("YOUR_")
+            else {
+                return false
+            }
+            return true
+        }()
+        CrashlyticsLogger.isEnabled = !settingsStore.settings.disableAnalytics && hasValidFirebaseConfig
         if CrashlyticsLogger.isEnabled {
             FirebaseApp.configure()
         }
@@ -187,16 +201,19 @@ struct AppEntry: App {
                     signOutIfNeeded()
                 }
         }
-        .defaultSize(width: 1280, height: 800)
+        .defaultSize(width: 1360, height: 840)
 
         Settings {
             SettingsView()
                 .environment(authService)
                 .environment(browseViewModel)
                 .environment(settingsStore)
-                .tint(settingsStore.settings.accentColor.color)
-                .frame(minWidth: 480)
+                .environment(\.innerTubeAPI, api)
+                .preferredColorScheme(settingsStore.settings.themeName.colorScheme)
+                .tint(settingsStore.settings.effectiveTintColor)
+                .frame(minWidth: 780, minHeight: 540)
         }
+        .defaultSize(width: 960, height: 680)
         #elseif os(tvOS)
         // tvOS: no Share Extension, no Settings scene, no App Group pending video.
         // The device-code + QR sign-in flow works natively on Apple TV.

@@ -6,6 +6,8 @@ import os
 #if os(iOS)
 import UIKit
 import AVFoundation
+#elseif os(macOS)
+import AppKit
 #endif
 
 private let tosViewLog = Logger(subsystem: "com.void.smarttube.app", category: "TOSPlayer")
@@ -974,15 +976,42 @@ public struct TOSPlayerView: View {
 /// so SwiftUI can host it. The view model owns the WKWebView instance;
 /// this representable just displays it.
 #if os(macOS)
-private struct YouTubeWebPlayerView: NSViewRepresentable {
+struct YouTubeWebPlayerView: NSViewRepresentable {
     let webView: WKWebView
+    var reattachToken: Int = 0
+    var onWindowReady: (() -> Void)? = nil
 
-    func makeNSView(context: Context) -> WKWebView {
-        webView.autoresizingMask = [.width, .height]
-        return webView
+    func makeNSView(context: Context) -> NSView {
+        let container = NSView()
+        container.wantsLayer = true
+        container.layer?.backgroundColor = NSColor.black.cgColor
+        attach(to: container)
+        if let callback = onWindowReady {
+            Task { @MainActor in
+                callback()
+            }
+        }
+        return container
     }
 
-    func updateNSView(_ nsView: WKWebView, context: Context) {}
+    func updateNSView(_ nsView: NSView, context: Context) {
+        _ = reattachToken
+        if webView.superview !== nsView {
+            attach(to: nsView)
+        }
+    }
+
+    private func attach(to container: NSView) {
+        webView.removeFromSuperview()
+        webView.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(webView)
+        NSLayoutConstraint.activate([
+            webView.topAnchor.constraint(equalTo: container.topAnchor),
+            webView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            webView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            webView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+        ])
+    }
 }
 #else
 /// Hosts the WKWebView inside a container with Auto Layout constraints, mirroring
