@@ -236,7 +236,7 @@ struct MacWatchView: View {
                         Button {
                             coordinator.togglePiP()
                         } label: {
-                            Label("PiP", systemImage: "pip.enter")
+                            Label("PiP", systemImage: coordinator.isAnyPiPActive ? "pip.exit" : "pip.enter")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 12)
@@ -244,6 +244,14 @@ struct MacWatchView: View {
                                 .background(.black.opacity(0.78), in: Capsule())
                         }
                         .buttonStyle(.plain)
+                        .contextMenu {
+                            Button("macOS Native System PiP") {
+                                coordinator.togglePiP(preferredMode: .systemPiP)
+                            }
+                            Button("SmartTube App PiP Window") {
+                                coordinator.togglePiP(preferredMode: .appFloatingWindow)
+                            }
+                        }
 
                         Button {
                             coordinator.exitTrueFullscreen()
@@ -334,7 +342,10 @@ struct MacWatchView: View {
             } else if let avVM = coordinator.avVM {
                 PlayerNSLayerView(
                     player: avVM.player,
-                    videoGravity: store.settings.videoGravityMode.avGravity
+                    videoGravity: store.settings.videoGravityMode.avGravity,
+                    onLayerReady: { layer in
+                        coordinator.attachAVPlayerLayer(layer)
+                    }
                 )
                 if avVM.isLoading {
                     ProgressView()
@@ -500,11 +511,21 @@ struct MacWatchView: View {
                     transportPills
                     if store.settings.pipEnabled {
                         actionPillButton(
-                            title: coordinator.isPiPActive ? "Exit PiP" : "PiP",
-                            icon: coordinator.isPiPActive ? "pip.exit" : "pip.enter",
-                            isActive: coordinator.isPiPActive
+                            title: coordinator.isAnyPiPActive
+                                ? "Exit PiP"
+                                : (store.settings.macPiPMode == .systemPiP ? "macOS PiP" : "App PiP"),
+                            icon: coordinator.isAnyPiPActive ? "pip.exit" : "pip.enter",
+                            isActive: coordinator.isAnyPiPActive
                         ) {
                             coordinator.togglePiP()
+                        }
+                        .contextMenu {
+                            Button("Open macOS Native System PiP") {
+                                coordinator.togglePiP(preferredMode: .systemPiP)
+                            }
+                            Button("Open SmartTube App PiP Window") {
+                                coordinator.togglePiP(preferredMode: .appFloatingWindow)
+                            }
                         }
                     }
                     if store.settings.miniPlayerEnabled {

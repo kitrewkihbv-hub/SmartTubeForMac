@@ -147,6 +147,9 @@ final class TOSPlayerViewModel: NSObject {
     /// Wired on macOS to toggle native full-bleed fullscreen when the user clicks
     /// YouTube's built-in fullscreen button, double-clicks the video, or presses `F`.
     var onToggleFullscreen: (() -> Void)?
+    /// Reports macOS WebKit native system Picture-in-Picture (`PIP.framework`) state changes.
+    var onNativePiPStateChanged: ((Bool) -> Void)?
+    private(set) var isNativePiPActive: Bool = false
 
     // MARK: - Dependencies
 
@@ -614,6 +617,87 @@ final class TOSPlayerViewModel: NSObject {
         )
     }
 
+    #if os(macOS)
+    /// Toggles Apple's native macOS system Picture-in-Picture (`PIP.framework`) on the
+    /// embedded HTML5 `<video>`. If WebKit requires an in-frame click gesture to enter
+    /// system PiP, mounts a sleek 1-click pill inside the iframe whose click handler
+    /// executes `webkitSetPresentationMode('picture-in-picture')` with a genuine DOM gesture.
+    func toggleMacNativePiP() {
+        let js = """
+            (function() {
+                var v = document.querySelector('video');
+                if (!v) return 'no-video';
+                var existing = document.getElementById('__st_mac_pip_pill');
+                if (existing) { existing.remove(); }
+                var inPiP = (v.webkitPresentationMode === 'picture-in-picture' || document.pictureInPictureElement === v);
+                if (inPiP) {
+                    try {
+                        if (document.pictureInPictureElement && document.exitPictureInPicture) {
+                            document.exitPictureInPicture();
+                        } else if (v.webkitSetPresentationMode) {
+                            v.webkitSetPresentationMode('inline');
+                        }
+                    } catch (e) {}
+                    return 'exited';
+                }
+                try {
+                    if (v.webkitSupportsPresentationMode && v.webkitSupportsPresentationMode('picture-in-picture')) {
+                        v.webkitSetPresentationMode('picture-in-picture');
+                        if (v.webkitPresentationMode === 'picture-in-picture') {
+                            return 'entered';
+                        }
+                    }
+                } catch (e) {}
+                var pill = document.createElement('div');
+                pill.id = '__st_mac_pip_pill';
+                pill.style.cssText = 'position:fixed;top:18px;left:50%;transform:translateX(-50%);z-index:2147483647;display:flex;align-items:center;gap:10px;padding:10px 18px;border-radius:999px;background:rgba(18,18,22,0.88);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);border:1px solid rgba(255,255,255,0.22);color:#fff;font:600 13px -apple-system,BlinkMacSystemFont,sans-serif;cursor:pointer;box-shadow:0 10px 30px rgba(0,0,0,0.55);user-select:none;';
+                pill.innerHTML = '<span>⧉ Click here to pop out macOS System PiP</span><span id="__st_mac_pip_close" style="opacity:0.65;padding-left:4px;font-weight:700;">✕</span>';
+                pill.addEventListener('click', function(ev) {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    var isClose = ev.target && ev.target.id === '__st_mac_pip_close';
+                    pill.remove();
+                    if (isClose) return;
+                    var vid = document.querySelector('video');
+                    if (!vid) return;
+                    try {
+                        if (vid.webkitSetPresentationMode) {
+                            vid.webkitSetPresentationMode('picture-in-picture');
+                        } else if (vid.requestPictureInPicture) {
+                            vid.requestPictureInPicture();
+                        }
+                    } catch (err) {}
+                }, true);
+                document.body.appendChild(pill);
+                setTimeout(function() { var p = document.getElementById('__st_mac_pip_pill'); if (p) p.remove(); }, 9000);
+                return 'needs-click';
+            })();
+            """
+        webView.evaluateJavaScript(js, in: embedFrameInfo, in: .page) { [weak self] result in
+            let status: String? = {
+                if case .success(let val) = result { return val as? String }
+                return nil
+            }()
+            guard let status else { return }
+            tosLog.notice("[macPiP] toggleMacNativePiP -> \(status, privacy: .public)")
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if status == "entered" {
+                    self.setNativePiPActive(true)
+                } else if status == "exited" {
+                    self.setNativePiPActive(false)
+                }
+            }
+        }
+    }
+    #endif
+
+    func setNativePiPActive(_ active: Bool) {
+        guard isNativePiPActive != active else { return }
+        isNativePiPActive = active
+        onNativePiPStateChanged?(active)
+    }
+
     // MARK: - Private helpers
 
     // FRAME-TARGETED EVAL (the fix for the cross-origin-iframe defect described on
@@ -1007,6 +1091,15 @@ final class TOSPlayerViewModel: NSObject {
                     var ytp = document.getElementById('movie_player');
                     if (ytp && typeof ytp.unMute === 'function') { ytp.unMute(); }
                     postMsg({type: 'pollUnmuted', t: t, retriesLeft: _bgRemutePollRetries, muted: video.muted});
+                }
+
+                var inPiP = (video.webkitPresentationMode === 'picture-in-picture' || document.pictureInPictureElement === video);
+                if (typeof window.__stPrevPiP === 'undefined') { window.__stPrevPiP = false; }
+                if (inPiP !== window.__stPrevPiP) {
+                    window.__stPrevPiP = inPiP;
+                    var leftoverPill = document.getElementById('__st_mac_pip_pill');
+                    if (inPiP && leftoverPill) { leftoverPill.remove(); }
+                    postMsg({type: 'pipState', active: inPiP});
                 }
 
                 postMsg({type: 'tick', t: t, state: s, duration: video.duration || 0});

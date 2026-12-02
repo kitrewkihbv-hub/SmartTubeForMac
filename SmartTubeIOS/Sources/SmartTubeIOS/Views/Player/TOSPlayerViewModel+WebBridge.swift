@@ -305,6 +305,13 @@ extension TOSPlayerViewModel {
                 nil, nil, true
             )
 
+        case "toggleFullscreen":
+            onToggleFullscreen?()
+
+        case "pipState":
+            let active = (json["active"] as? Bool) ?? false
+            setNativePiPActive(active)
+
         default:
             break
         }

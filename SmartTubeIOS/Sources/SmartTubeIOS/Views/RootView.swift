@@ -379,6 +379,8 @@ struct MainTVTabView: View {
 // MARK: - MainSidebarView  (macOS)
 
 #if os(macOS)
+import AppKit
+
 struct MainSidebarView: View {
     @Environment(AuthService.self) private var auth
     @Environment(BrowseViewModel.self) private var browseVM
@@ -392,6 +394,7 @@ struct MainSidebarView: View {
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var savedColumnVisibility: NavigationSplitViewVisibility = .all
     @State private var showSidebarAccountPopover = false
+    @State private var miniPlayerDragDelta: CGSize = .zero
 
     private static let browseItems: [MacSidebarDestination] = [
         .home, .subscriptions, .library, .search,
@@ -426,29 +429,93 @@ struct MainSidebarView: View {
                     )
                 }
 
-                ZStack(alignment: .bottomTrailing) {
-                    Group {
-                        if playerCoordinator.presentation == .watchPage {
-                            watchPageView
-                        } else {
-                            destinationContainer(for: selectedDestination)
+                GeometryReader { detailGeo in
+                    ZStack(alignment: .bottomTrailing) {
+                        Group {
+                            if playerCoordinator.presentation == .watchPage {
+                                watchPageView
+                            } else {
+                                destinationContainer(for: selectedDestination)
+                            }
                         }
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(
-                        playerCoordinator.isFullWindowCinema
-                            ? Color.black
-                            : store.settings.surfaceBackground(for: colorScheme)
-                    )
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(
+                            playerCoordinator.isFullWindowCinema
+                                ? Color.black
+                                : store.settings.surfaceBackground(for: colorScheme)
+                        )
 
-                    if playerCoordinator.presentation == .miniPlayer {
-                        MacMiniPlayerView(coordinator: playerCoordinator)
+                        if playerCoordinator.presentation == .miniPlayer {
+                            let clamped = clampedMiniPlayerOffset(
+                                savedX: store.settings.miniPlayerOffsetX,
+                                savedY: store.settings.miniPlayerOffsetY,
+                                delta: miniPlayerDragDelta,
+                                in: detailGeo.size
+                            )
+                            let hasMoved = abs(store.settings.miniPlayerOffsetX) > 2
+                                || abs(store.settings.miniPlayerOffsetY) > 2
+                            MacMiniPlayerView(
+                                coordinator: playerCoordinator,
+                                isCustomPositioned: hasMoved,
+                                onDragChanged: { translation in
+                                    miniPlayerDragDelta = translation
+                                },
+                                onDragEnded: { translation in
+                                    let finalOffset = clampedMiniPlayerOffset(
+                                        savedX: store.settings.miniPlayerOffsetX,
+                                        savedY: store.settings.miniPlayerOffsetY,
+                                        delta: translation,
+                                        in: detailGeo.size
+                                    )
+                                    store.settings.miniPlayerOffsetX = Double(finalOffset.width)
+                                    store.settings.miniPlayerOffsetY = Double(finalOffset.height)
+                                    miniPlayerDragDelta = .zero
+                                },
+                                onResetPosition: {
+                                    withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                                        store.settings.miniPlayerOffsetX = 0
+                                        store.settings.miniPlayerOffsetY = 0
+                                        miniPlayerDragDelta = .zero
+                                    }
+                                }
+                            )
                             .padding(20)
+                            .offset(x: clamped.width, y: clamped.height)
                             .transition(.move(edge: .bottom).combined(with: .opacity))
+                        }
                     }
                 }
             }
             .ignoresSafeArea(playerCoordinator.isFullWindowCinema ? .all : [])
+        }
+        .navigationTitle(store.settings.customHeaderTitle)
+        .onChange(of: store.settings.customHeaderTitle, initial: true) { _, newTitle in
+            Task { @MainActor in
+                for win in NSApplication.shared.windows where win.canBecomeMain {
+                    win.title = newTitle
+                }
+            }
+        }
+        .onChange(of: store.settings.macAppIconPreset, initial: true) { _, _ in
+            MacAppIconManager.shared.apply(settings: store.settings)
+        }
+        .onChange(of: store.settings.customAppIconMaskSquircle) { _, _ in
+            MacAppIconManager.shared.apply(settings: store.settings)
+        }
+        .onChange(of: store.settings.customAccentHex) { _, _ in
+            if store.settings.macAppIconPreset == .accentMatched {
+                MacAppIconManager.shared.apply(settings: store.settings)
+            }
+        }
+        .onChange(of: store.settings.accentColor) { _, _ in
+            if store.settings.macAppIconPreset == .accentMatched {
+                MacAppIconManager.shared.apply(settings: store.settings)
+            }
+        }
+        .onChange(of: store.settings.useCustomAccentColor) { _, _ in
+            if store.settings.macAppIconPreset == .accentMatched {
+                MacAppIconManager.shared.apply(settings: store.settings)
+            }
         }
         .onChange(of: playerCoordinator.isFullWindowCinema) { _, active in
             if active {
@@ -462,6 +529,9 @@ struct MainSidebarView: View {
             playerCoordinator.syncSettings(store.settings)
         }
         .onChange(of: store.settings.videoGravityMode) { _, _ in
+            playerCoordinator.syncSettings(store.settings)
+        }
+        .onChange(of: store.settings.macPiPMode) { _, _ in
             playerCoordinator.syncSettings(store.settings)
         }
         .environment(searchVM)
@@ -540,10 +610,28 @@ struct MainSidebarView: View {
             }
         }
         .listStyle(.sidebar)
-        .navigationTitle("SmartTube")
+        .navigationTitle(store.settings.customHeaderTitle)
         .safeAreaInset(edge: .bottom) {
             sidebarAccountFooter
         }
+    }
+
+    private func clampedMiniPlayerOffset(
+        savedX: Double,
+        savedY: Double,
+        delta: CGSize,
+        in containerSize: CGSize
+    ) -> CGSize {
+        let cardW: CGFloat = 368
+        let cardH: CGFloat = 270
+        let minX = -max(0, containerSize.width - cardW - 36)
+        let minY = -max(0, containerSize.height - cardH - 36)
+        let rawX = CGFloat(savedX) + delta.width
+        let rawY = CGFloat(savedY) + delta.height
+        return CGSize(
+            width: min(0, max(minX, rawX)),
+            height: min(0, max(minY, rawY))
+        )
     }
 
     private var sidebarAccountFooter: some View {

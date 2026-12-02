@@ -63,6 +63,7 @@ struct MacTopSearchBarView: View {
     @State private var showSuggestionsPopover = false
     @State private var showAccountPopover = false
     @State private var showQuickMorphePopover = false
+    @State private var showCustomTitlePopover = false
 
     var body: some View {
         HStack(spacing: 16) {
@@ -164,20 +165,32 @@ struct MacTopSearchBarView: View {
                     Button {
                         coordinator.togglePiP()
                     } label: {
-                        Image(systemName: coordinator.isPiPActive ? "pip.exit" : "pip.enter")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(coordinator.isPiPActive ? .white : .primary)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 6)
-                            .background(
-                                coordinator.isPiPActive
-                                    ? store.settings.resolvedAccentColor
-                                    : Color.primary.opacity(0.07),
-                                in: Capsule()
-                            )
+                        HStack(spacing: 4) {
+                            Image(systemName: coordinator.isAnyPiPActive ? "pip.exit" : "pip.enter")
+                                .font(.system(size: 12, weight: .semibold))
+                            Text(store.settings.macPiPMode == .systemPiP ? "macOS PiP" : "App PiP")
+                                .font(.caption2.weight(.semibold))
+                        }
+                        .foregroundStyle(coordinator.isAnyPiPActive ? .white : .primary)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 6)
+                        .background(
+                            coordinator.isAnyPiPActive
+                                ? store.settings.resolvedAccentColor
+                                : Color.primary.opacity(0.07),
+                            in: Capsule()
+                        )
                     }
                     .buttonStyle(.plain)
-                    .help("Picture-in-Picture")
+                    .contextMenu {
+                        Button("Open macOS Native System PiP") {
+                            coordinator.togglePiP(preferredMode: .systemPiP)
+                        }
+                        Button("Open SmartTube App PiP Window") {
+                            coordinator.togglePiP(preferredMode: .appFloatingWindow)
+                        }
+                    }
+                    .help("Picture-in-Picture (\(store.settings.macPiPMode.rawValue)) — Right-click to pick mode")
                 }
             }
         } else {
@@ -357,6 +370,38 @@ struct MacTopSearchBarView: View {
 
     private var trailingQuickControls: some View {
         HStack(spacing: 10) {
+            // Custom Top-Right Brand Title Badge (click to edit to anything you want!)
+            if !store.settings.customHeaderTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Button {
+                    showCustomTitlePopover.toggle()
+                } label: {
+                    HStack(spacing: 6) {
+                        if let iconImg = MacAppIconManager.shared.previewImage(
+                            for: store.settings.macAppIconPreset,
+                            settings: store.settings
+                        ) {
+                            Image(nsImage: iconImg)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(width: 18, height: 18)
+                        }
+                        Text(store.settings.customHeaderTitle)
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .frame(maxWidth: 140)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Color.primary.opacity(0.06), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("Click to customize your top title & app icon")
+                .popover(isPresented: $showCustomTitlePopover, arrowEdge: .bottom) {
+                    customTitleQuickEditor
+                }
+            }
+
             if coordinator.currentVideo != nil && coordinator.presentation != .watchPage {
                 Button {
                     coordinator.expandToWatchPage()
@@ -530,6 +575,15 @@ struct MacTopSearchBarView: View {
             Toggle("Ambient Cinema Glow", isOn: $store.settings.ambientModeEnabled)
                 .font(.caption)
 
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Top Header Title")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                TextField("Say whatever you want…", text: $store.settings.customHeaderTitle)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.caption)
+            }
+
             Divider()
 
             Button {
@@ -550,6 +604,35 @@ struct MacTopSearchBarView: View {
         }
         .padding(14)
         .frame(width: 265)
+    }
+
+    private var customTitleQuickEditor: some View {
+        @Bindable var store = store
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("Customize Top Title")
+                .font(.subheadline.weight(.bold))
+            TextField("Type anything (or clear to hide)…", text: $store.settings.customHeaderTitle)
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 225)
+            HStack(spacing: 8) {
+                Button("Reset") {
+                    store.settings.customHeaderTitle = "SmartTube"
+                }
+                .controlSize(.small)
+                Button("Hide") {
+                    store.settings.customHeaderTitle = ""
+                    showCustomTitlePopover = false
+                }
+                .controlSize(.small)
+                Spacer()
+                Button("Done") {
+                    showCustomTitlePopover = false
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            }
+        }
+        .padding(12)
     }
 
     // MARK: - Search / Direct URL Submission

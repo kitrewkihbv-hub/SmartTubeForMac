@@ -5,14 +5,20 @@ import SwiftUI
 
 // MARK: - MacMiniPlayerView
 
-/// Docked bottom-right Mini-Player card on macOS so playback continues seamlessly
+/// Movable floating Mini-Player card on macOS so playback continues seamlessly
 /// while browsing feeds, searching, or adjusting Morphe settings.
 struct MacMiniPlayerView: View {
     @Bindable var coordinator: MacPlayerCoordinator
+    var isCustomPositioned: Bool = false
+    var onDragChanged: ((CGSize) -> Void)? = nil
+    var onDragEnded: ((CGSize) -> Void)? = nil
+    var onResetPosition: (() -> Void)? = nil
+
     @Environment(SettingsStore.self) private var store
     @Environment(\.colorScheme) private var colorScheme
 
     @State private var isHovered = false
+    @State private var isDragging = false
 
     private var dockCardColor: Color {
         colorScheme == .dark
@@ -36,8 +42,48 @@ struct MacMiniPlayerView: View {
         }
     }
 
+    private var cardDragGesture: some Gesture {
+        DragGesture(minimumDistance: 3, coordinateSpace: .global)
+            .onChanged { value in
+                isDragging = true
+                onDragChanged?(value.translation)
+            }
+            .onEnded { value in
+                isDragging = false
+                onDragEnded?(value.translation)
+            }
+    }
+
     var body: some View {
         VStack(spacing: 4) {
+            // Dedicated top drag grip bar — always reachable above WKWebView so you can
+            // freely drag the Mini-Player anywhere in the window (double-click to snap back).
+            HStack(spacing: 6) {
+                Capsule()
+                    .fill(Color.primary.opacity(isHovered || isDragging ? 0.38 : 0.20))
+                    .frame(width: 38, height: 4)
+
+                if isHovered && isCustomPositioned {
+                    Button {
+                        onResetPosition?()
+                    } label: {
+                        Text("Reset")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Snap Mini-Player back to bottom-right corner")
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 12)
+            .contentShape(Rectangle())
+            .gesture(cardDragGesture)
+            .onTapGesture(count: 2) {
+                onResetPosition?()
+            }
+            .help("Drag anywhere in the window · Double-click to reset position")
+
             ZStack {
                 Color.black
 
@@ -46,7 +92,7 @@ struct MacMiniPlayerView: View {
                         Image(systemName: "pip.fill")
                             .font(.title3)
                             .foregroundStyle(.white.opacity(0.8))
-                        Text("Active in PiP Window")
+                        Text("Active in App PiP Window")
                             .font(.caption.weight(.medium))
                             .foregroundStyle(.white.opacity(0.8))
                     }
@@ -61,7 +107,10 @@ struct MacMiniPlayerView: View {
                 } else if let avVM = coordinator.avVM {
                     PlayerNSLayerView(
                         player: avVM.player,
-                        videoGravity: store.settings.videoGravityMode.avGravity
+                        videoGravity: store.settings.videoGravityMode.avGravity,
+                        onLayerReady: { layer in
+                            coordinator.attachAVPlayerLayer(layer)
+                        }
                     )
                 }
 
@@ -83,17 +132,28 @@ struct MacMiniPlayerView: View {
                             Button {
                                 coordinator.togglePiP()
                             } label: {
-                                Image(systemName: coordinator.isPiPActive ? "pip.exit" : "pip.enter")
+                                Image(systemName: coordinator.isAnyPiPActive ? "pip.exit" : "pip.enter")
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(.white)
                                     .padding(7)
                                     .background(.ultraThinMaterial, in: Circle())
                             }
                             .buttonStyle(.plain)
-                            .help("Toggle Floating Picture-in-Picture")
+                            .contextMenu {
+                                Button("Open macOS Native System PiP") {
+                                    coordinator.togglePiP(preferredMode: .systemPiP)
+                                }
+                                Button("Open SmartTube App PiP Window") {
+                                    coordinator.togglePiP(preferredMode: .appFloatingWindow)
+                                }
+                            }
+                            .help("Picture-in-Picture (\(store.settings.macPiPMode.rawValue)) — Right-click for mode")
                         }
 
                         Spacer()
+                            .frame(maxWidth: .infinity, maxHeight: 32)
+                            .contentShape(Rectangle())
+                            .gesture(cardDragGesture)
 
                         Button {
                             coordinator.stopAndClose()
@@ -115,6 +175,7 @@ struct MacMiniPlayerView: View {
                             startPoint: .top,
                             endPoint: .center
                         )
+                        .allowsHitTesting(false)
                     )
                 }
 
@@ -185,8 +246,12 @@ struct MacMiniPlayerView: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
             .frame(width: 352)
+            .contentShape(Rectangle())
+            .simultaneousGesture(cardDragGesture)
         }
-        .padding(7)
+        .padding(.horizontal, 7)
+        .padding(.top, 4)
+        .padding(.bottom, 7)
         .background(
             RoundedRectangle(cornerRadius: outerCardRadius, style: .continuous)
                 .fill(dockCardColor)

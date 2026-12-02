@@ -196,6 +196,12 @@ public struct AppSettings: Codable {
     public var cardHoverEffectsEnabled: Bool
     /// Enables dynamic blurred cinema glow behind the video player.
     public var ambientModeEnabled: Bool
+    /// Selected macOS Dock / App Icon style preset (or `.customImage` uploaded by the user).
+    public var macAppIconPreset: MacAppIconPreset
+    /// When `true`, custom uploaded app icons are automatically masked to a macOS squircle.
+    public var customAppIconMaskSquircle: Bool
+    /// Custom text shown in the macOS window titlebar / top header (replaces `"SmartTube"`).
+    public var customHeaderTitle: String
 
     // MARK: Morphe Feed De-Clutter Tweaks
     public var hideMixesAndPlaylists: Bool
@@ -218,6 +224,12 @@ public struct AppSettings: Codable {
     public var autoPiPOnNavigateAway: Bool
     public var zenModeEnabled: Bool
     public var macExternalPlayer: MacExternalPlayer
+    /// Selects between Apple's native macOS system PiP (`PIP.framework`) and SmartTube's floating PiP panel.
+    public var macPiPMode: MacPiPMode
+    /// Saved horizontal drag offset of the in-window Mini-Player (`0` = default bottom-right anchor).
+    public var miniPlayerOffsetX: Double
+    /// Saved vertical drag offset of the in-window Mini-Player (`0` = default bottom-right anchor).
+    public var miniPlayerOffsetY: Double
 
     // Note: there is no `useTOSPlayerOnIOS` setting. The TOS-compliant player is
     // always used on iOS (PlayerRouter.open(), gated #if os(iOS)) — see
@@ -301,6 +313,25 @@ public struct AppSettings: Codable {
         case vlc = "VLC"
         case mpv = "mpv"
         case browser = "Default Web Browser"
+    }
+
+    /// Picture-in-Picture backend on macOS.
+    public enum MacPiPMode: String, Codable, CaseIterable, Sendable {
+        case systemPiP = "macOS Native PiP"
+        case appFloatingWindow = "SmartTube App PiP"
+    }
+
+    /// Built-in + custom Dock / App Icon presets on macOS.
+    public enum MacAppIconPreset: String, Codable, CaseIterable, Sendable {
+        case defaultIcon = "Default"
+        case crimsonStudio = "Crimson Studio"
+        case morpheViolet = "Morphe Violet"
+        case oledStealth = "OLED Stealth"
+        case cyberNeon = "Cyber Neon"
+        case solarGold = "Solar Gold"
+        case emeraldPulse = "Emerald Pulse"
+        case accentMatched = "Match Accent"
+        case customImage = "Custom Image"
     }
 
     /// `.system` keeps the `AccentColor` asset from the app bundle.
@@ -429,6 +460,9 @@ public struct AppSettings: Codable {
         macGridColumns = 4
         cardHoverEffectsEnabled = true
         ambientModeEnabled = true
+        macAppIconPreset = .defaultIcon
+        customAppIconMaskSquircle = true
+        customHeaderTitle = "SmartTube"
         hideMixesAndPlaylists = false
         hideChannelAvatarInFeed = false
         hideViewCountInFeed = false
@@ -447,6 +481,9 @@ public struct AppSettings: Codable {
         autoPiPOnNavigateAway = false
         zenModeEnabled = false
         macExternalPlayer = .builtIn
+        macPiPMode = .systemPiP
+        miniPlayerOffsetX = 0
+        miniPlayerOffsetY = 0
         settingsVersion = 1
     }
 }
@@ -547,6 +584,12 @@ extension AppSettings {
         case autoPiPOnNavigateAway
         case zenModeEnabled
         case macExternalPlayer
+        case macAppIconPreset
+        case customAppIconMaskSquircle
+        case customHeaderTitle
+        case macPiPMode
+        case miniPlayerOffsetX
+        case miniPlayerOffsetY
     }
 
     public init(from decoder: Decoder) throws {
@@ -658,5 +701,17 @@ extension AppSettings {
         zenModeEnabled = c.safeDecode(Bool.self, forKey: .zenModeEnabled, default: d.zenModeEnabled)
         macExternalPlayer = c.safeDecode(
             MacExternalPlayer.self, forKey: .macExternalPlayer, default: d.macExternalPlayer)
+        macAppIconPreset = c.safeDecode(
+            MacAppIconPreset.self, forKey: .macAppIconPreset, default: d.macAppIconPreset)
+        customAppIconMaskSquircle = c.safeDecode(
+            Bool.self, forKey: .customAppIconMaskSquircle, default: d.customAppIconMaskSquircle)
+        customHeaderTitle = c.safeDecode(
+            String.self, forKey: .customHeaderTitle, default: d.customHeaderTitle)
+        macPiPMode = c.safeDecode(
+            MacPiPMode.self, forKey: .macPiPMode, default: d.macPiPMode)
+        miniPlayerOffsetX = c.safeDecode(
+            Double.self, forKey: .miniPlayerOffsetX, default: d.miniPlayerOffsetX)
+        miniPlayerOffsetY = c.safeDecode(
+            Double.self, forKey: .miniPlayerOffsetY, default: d.miniPlayerOffsetY)
     }
 }

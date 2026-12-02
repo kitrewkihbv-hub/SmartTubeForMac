@@ -119,6 +119,109 @@ struct MacSettingsPaneContent: View {
                 }
             }
 
+            settingsCard("App Icon & Custom Top Title") {
+                settingsRow("Top Header / Window Title") {
+                    HStack(spacing: 8) {
+                        TextField("Say whatever you want…", text: $store.settings.customHeaderTitle)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 220)
+                        Button("Reset") {
+                            store.settings.customHeaderTitle = "SmartTube"
+                        }
+                        .controlSize(.small)
+                        Button("Clear") {
+                            store.settings.customHeaderTitle = ""
+                        }
+                        .controlSize(.small)
+                    }
+                }
+                Text("Customizes both the macOS window titlebar text and the clickable top-right brand badge.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                Divider().padding(.vertical, 2)
+
+                HStack {
+                    Text("macOS Dock & App Icon")
+                        .font(.subheadline.weight(.semibold))
+                    Spacer()
+                    Button {
+                        if MacAppIconManager.shared.pickAndSaveCustomIcon() {
+                            store.settings.macAppIconPreset = .customImage
+                            MacAppIconManager.shared.apply(settings: store.settings)
+                        }
+                    } label: {
+                        Label("Upload Custom Image…", systemImage: "photo.badge.plus")
+                    }
+                    .controlSize(.small)
+                }
+
+                LazyVGrid(
+                    columns: [GridItem(.adaptive(minimum: 108, maximum: 136), spacing: 10)],
+                    spacing: 10
+                ) {
+                    ForEach(AppSettings.MacAppIconPreset.allCases, id: \.self) { preset in
+                        let isSelected = store.settings.macAppIconPreset == preset
+                        Button {
+                            if preset == .customImage && !MacAppIconManager.shared.hasSavedCustomImage {
+                                guard MacAppIconManager.shared.pickAndSaveCustomIcon() else { return }
+                            }
+                            store.settings.macAppIconPreset = preset
+                            MacAppIconManager.shared.apply(settings: store.settings)
+                        } label: {
+                            VStack(spacing: 6) {
+                                if let preview = MacAppIconManager.shared.previewImage(
+                                    for: preset,
+                                    settings: store.settings
+                                ) {
+                                    Image(nsImage: preview)
+                                        .resizable()
+                                        .scaledToFit()
+                                        .frame(width: 52, height: 52)
+                                } else {
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .fill(Color.primary.opacity(0.08))
+                                        .frame(width: 46, height: 46)
+                                        .overlay(
+                                            Image(systemName: "photo.badge.plus")
+                                                .font(.title3)
+                                                .foregroundStyle(.secondary)
+                                        )
+                                        .frame(width: 52, height: 52)
+                                }
+                                Text(preset.rawValue)
+                                    .font(.caption2.weight(.semibold))
+                                    .lineLimit(1)
+                            }
+                            .padding(.vertical, 8)
+                            .padding(.horizontal, 6)
+                            .frame(maxWidth: .infinity)
+                            .background(
+                                isSelected
+                                    ? store.settings.resolvedAccentColor.opacity(0.16)
+                                    : Color.primary.opacity(0.05),
+                                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .strokeBorder(
+                                        isSelected ? store.settings.resolvedAccentColor : Color.clear,
+                                        lineWidth: 1.5
+                                    )
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                if store.settings.macAppIconPreset == .customImage {
+                    Toggle(
+                        "Mask Custom Image to macOS Squircle",
+                        isOn: $store.settings.customAppIconMaskSquircle
+                    )
+                }
+            }
+
             settingsCard("Morphe Accent Color & Custom Hex Studio") {
                 Toggle("Use Custom Morphe Hex / RGB Color", isOn: $store.settings.useCustomAccentColor)
 
@@ -462,14 +565,56 @@ struct MacSettingsPaneContent: View {
                 Toggle("Background Playback", isOn: $store.settings.backgroundPlaybackEnabled)
             }
 
-            settingsCard("Picture-in-Picture (PiP) & Multitasking") {
-                Toggle("Enable Floating Picture-in-Picture (PiP) Window", isOn: $store.settings.pipEnabled)
+            settingsCard("Picture-in-Picture (PiP) & Movable Mini-Player") {
+                Toggle("Enable Picture-in-Picture (PiP)", isOn: $store.settings.pipEnabled)
+
+                settingsRow("Picture-in-Picture Style") {
+                    Picker("PiP Style", selection: $store.settings.macPiPMode) {
+                        ForEach(AppSettings.MacPiPMode.allCases, id: \.self) { mode in
+                            Text(mode.rawValue).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .fixedSize()
+                    .disabled(!store.settings.pipEnabled)
+                }
+
+                Text(
+                    store.settings.macPiPMode == .systemPiP
+                        ? "Uses Apple's built-in macOS local System PiP (PIP.framework): snaps to screen corners and floats across full-screen Spaces natively. Tip: you can also right-click any PiP button to switch modes on the fly."
+                        : "Uses SmartTube's custom App Floating PiP window: freely resizable anywhere on screen with Prev / Skip / Next / Restore hover controls."
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
                 Toggle(
                     "Auto-Pop Into PiP When Leaving Watch Page",
                     isOn: $store.settings.autoPiPOnNavigateAway
                 )
                 .disabled(!store.settings.pipEnabled)
-                Toggle("Enable Docked Bottom-Right Mini-Player", isOn: $store.settings.miniPlayerEnabled)
+
+                Divider().padding(.vertical, 2)
+
+                Toggle("Enable Movable In-Window Mini-Player", isOn: $store.settings.miniPlayerEnabled)
+
+                settingsRow("Mini-Player Position") {
+                    HStack(spacing: 8) {
+                        let moved = abs(store.settings.miniPlayerOffsetX) > 2
+                            || abs(store.settings.miniPlayerOffsetY) > 2
+                        Text(moved ? "Custom Dragged Position" : "Default (Bottom-Right)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Button("Reset to Bottom-Right") {
+                            store.settings.miniPlayerOffsetX = 0
+                            store.settings.miniPlayerOffsetY = 0
+                        }
+                        .controlSize(.small)
+                        .disabled(!moved)
+                    }
+                }
+                Text("Grab the Mini-Player's top handle bar or bottom strip to drag it anywhere inside the window. Double-click the top handle to snap it back.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             settingsCard("Playback, Speeds, Video Fit & Stream Quality") {

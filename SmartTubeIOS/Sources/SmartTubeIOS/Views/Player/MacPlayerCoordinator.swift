@@ -1,6 +1,7 @@
 #if os(macOS)
 import AppKit
 import AVFoundation
+import AVKit
 import Foundation
 import Observation
 import SmartTubeIOSCore
@@ -28,7 +29,12 @@ public final class MacPlayerCoordinator {
     public private(set) var isUsingTOSPlayer: Bool = true
     public var isTheaterMode: Bool = false
     public var isFullWindowCinema: Bool = false
+    /// `true` when SmartTube's custom App Floating PiP (`MacPiPWindowController`) owns the video view.
     public private(set) var isPiPActive: Bool = false
+    /// `true` when Apple's native macOS System PiP (`PIP.framework` via WebKit or AVKit) is active.
+    public private(set) var isSystemPiPActive: Bool = false
+    /// `true` when either macOS Native PiP or SmartTube App PiP is active.
+    public var isAnyPiPActive: Bool { isPiPActive || isSystemPiPActive }
     public private(set) var webViewReattachToken: Int = 0
 
     public private(set) var watchDetails: WatchDetails?
@@ -43,6 +49,8 @@ public final class MacPlayerCoordinator {
 
     private var detailsTask: Task<Void, Never>?
     private var pipController: MacPiPWindowController?
+    @ObservationIgnored private var avSystemPiPController: AVPictureInPictureController?
+    @ObservationIgnored private var avSystemPiPDelegate: MacSystemAVPiPDelegate?
     private var lastAPI: InnerTubeAPI?
     private var lastSettings: AppSettings = AppSettings()
     private var lastAuthToken: String?
@@ -507,32 +515,87 @@ public final class MacPlayerCoordinator {
         watchDetails = nil
         returnDislikes = nil
         isFullWindowCinema = false
+        isSystemPiPActive = false
         presentation = .hidden
     }
 
-    // MARK: - Picture-in-Picture (macOS Floating Panel)
+    // MARK: - Picture-in-Picture (macOS System PiP + SmartTube App Floating PiP)
 
-    public func togglePiP() {
+    /// Attaches the active `AVPlayerLayer` so Direct Stream playback can enter
+    /// Apple's native macOS System Picture-in-Picture via `AVPictureInPictureController`.
+    func attachAVPlayerLayer(_ layer: AVPlayerLayer) {
+        guard AVPictureInPictureController.isPictureInPictureSupported() else { return }
+        if avSystemPiPController?.playerLayer === layer { return }
+        let controller = AVPictureInPictureController(playerLayer: layer)
+        let delegate = MacSystemAVPiPDelegate { [weak self] active in
+            Task { @MainActor [weak self] in
+                self?.isSystemPiPActive = active
+            }
+        }
+        controller?.delegate = delegate
+        avSystemPiPDelegate = delegate
+        avSystemPiPController = controller
+    }
+
+    /// Toggles Picture-in-Picture using either the user's configured `macPiPMode`
+    /// (`macOS Native PiP` vs `SmartTube App PiP`) or an explicit override.
+    public func togglePiP(preferredMode: AppSettings.MacPiPMode? = nil) {
         guard currentVideo != nil else { return }
+
+        // If SmartTube App PiP is currently open, close it first.
         if isPiPActive {
             closePiPWindowOnly()
             DispatchQueue.main.async { [weak self] in
                 self?.webViewReattachToken &+= 1
             }
-        } else {
+            return
+        }
+
+        // If Apple's macOS Native System PiP is currently open, exit it cleanly.
+        if isSystemPiPActive {
+            if isUsingTOSPlayer {
+                tosVM?.toggleMacNativePiP()
+            } else {
+                avSystemPiPController?.stopPictureInPicture()
+            }
+            isSystemPiPActive = false
+            return
+        }
+
+        let targetMode = preferredMode ?? lastSettings.macPiPMode
+        switch targetMode {
+        case .systemPiP:
             if isFullWindowCinema {
                 exitTrueFullscreen()
             }
-            let controller = pipController ?? MacPiPWindowController(coordinator: self)
-            pipController = controller
-            // Flip isPiPActive first so Watch Page / Mini-Player unmounts its host view
-            // before the opaque PiP NSPanel claims the shared WKWebView on the next tick.
-            isPiPActive = true
-            DispatchQueue.main.async { [weak self, weak controller] in
-                guard let self, self.isPiPActive else { return }
-                controller?.show()
-                self.webViewReattachToken &+= 1
+            if isUsingTOSPlayer, let tosVM {
+                tosVM.toggleMacNativePiP()
+            } else if let avPiP = avSystemPiPController,
+                AVPictureInPictureController.isPictureInPictureSupported()
+            {
+                avPiP.startPictureInPicture()
+            } else {
+                openAppFloatingPiPWindow()
             }
+
+        case .appFloatingWindow:
+            openAppFloatingPiPWindow()
+        }
+    }
+
+    private func openAppFloatingPiPWindow() {
+        if isFullWindowCinema {
+            exitTrueFullscreen()
+        }
+        let controller = pipController ?? MacPiPWindowController(coordinator: self)
+        pipController = controller
+        // Flip isPiPActive first so Watch Page / Mini-Player unmounts its host view
+        // before the opaque PiP NSPanel claims the shared WKWebView on the next tick.
+        isPiPActive = true
+        DispatchQueue.main.async { [weak self, weak controller] in
+            guard let self, self.isPiPActive else { return }
+            controller?.show()
+            self.webViewReattachToken &+= 1
         }
     }
 
@@ -730,6 +793,9 @@ public final class MacPlayerCoordinator {
             vm.onToggleFullscreen = { [weak self] in
                 self?.toggleTrueFullscreen()
             }
+            vm.onNativePiPStateChanged = { [weak self] active in
+                self?.isSystemPiPActive = active
+            }
             tosVM = vm
             Task { @MainActor in
                 await vm.prepareAuthentication(token: authToken, sapisid: sapisid)
@@ -805,6 +871,10 @@ public final class MacPlayerCoordinator {
     }
 
     private func tearDownEngines() {
+        avSystemPiPController?.stopPictureInPicture()
+        avSystemPiPController = nil
+        avSystemPiPDelegate = nil
+        isSystemPiPActive = false
         if let tosVM {
             tosVM.pause()
             tosVM.saveProgress()
@@ -815,6 +885,22 @@ public final class MacPlayerCoordinator {
             avVM.stop()
         }
         avVM = nil
+    }
+}
+
+private final class MacSystemAVPiPDelegate: NSObject, AVPictureInPictureControllerDelegate, @unchecked Sendable {
+    private let onStateChange: @Sendable (Bool) -> Void
+
+    init(onStateChange: @escaping @Sendable (Bool) -> Void) {
+        self.onStateChange = onStateChange
+    }
+
+    func pictureInPictureControllerDidStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        onStateChange(true)
+    }
+
+    func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        onStateChange(false)
     }
 }
 #endif
