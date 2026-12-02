@@ -38,8 +38,8 @@ jobs:
 
       - name: Build SmartTube-macOS.app.zip and SmartTube-macOS.dmg
         env:
-          SMARTTUBE_DERIVED_DATA: ${{ runner.temp }}/DerivedData
-        run: ./scripts/build-macos-release.sh
+          SMARTTUBE_DERIVED_DATA: ${{ runner.os == 'macOS' && '~/SmartTubeDerivedData' || '' }}
+        run: SMARTTUBE_DERIVED_DATA="$HOME/SmartTubeDerivedData" ./scripts/build-macos-release.sh
 
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4

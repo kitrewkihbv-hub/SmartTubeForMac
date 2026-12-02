@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Builds a native macOS SmartTube.app bundle and packages BOTH:
+# Builds a native Universal macOS SmartTube.app bundle and packages BOTH:
 #   1. releases/SmartTube-macOS.app.zip  (BoringNotch-style: unzip -> drag to /Applications)
 #   2. releases/SmartTube-macOS.dmg      (Drag-and-drop DMG with /Applications shortcut)
 #
-# Works on fresh clones and CI with no Apple Developer certificate required (ad-hoc signed).
+# Works on both Xcode 16 (macOS Sonoma/Sequoia) and Xcode 26+ with no Apple Developer
+# certificate required (clean ad-hoc signature ready for /Applications).
 
 set -euo pipefail
 
@@ -32,6 +33,28 @@ if ! command -v xcodegen >/dev/null 2>&1; then
     fi
 fi
 
+# Detect Xcode major version: upstream InnerTubeAPI+VideoRenderers relies on Xcode 26's
+# Swift 6.2 region-based isolation; on Xcode 16 (Swift 6.0/6.1), stage a clean copy of
+# SmartTubeIOS in Swift 5 language mode so strict-concurrency false positives don't abort.
+XCODE_MAJOR="$(xcodebuild -version | awk '/Xcode/ { split($2, v, "."); print v[1]; exit }')"
+PACKAGE_DIR="$ROOT_DIR/SmartTubeIOS"
+HOST_SWIFT_VERSION="6.0"
+
+if [[ "${XCODE_MAJOR:-16}" -lt 26 ]]; then
+    echo "==> Xcode ${XCODE_MAJOR} detected (< 26); staging SmartTubeIOS with Swift 5 concurrency compatibility..."
+    PACKAGE_DIR="$WORK_DIR/SmartTubeIOS"
+    rsync -a --exclude '.build' "$ROOT_DIR/SmartTubeIOS/" "$PACKAGE_DIR/"
+    python3 - <<PY
+p = "$PACKAGE_DIR/Package.swift"
+with open(p, "r") as f:
+    s = f.read()
+s = s.replace(".swiftLanguageMode(.v6)", ".swiftLanguageMode(.v5)")
+with open(p, "w") as f:
+    f.write(s)
+PY
+    HOST_SWIFT_VERSION="5.0"
+fi
+
 echo "==> Generating dedicated macOS application project (SmartTube.app)..."
 MAC_STAGE="$WORK_DIR/MacApp"
 mkdir -p "$MAC_STAGE/Sources"
@@ -39,7 +62,7 @@ cp "$ROOT_DIR/SmartTubeApp/Sources/AppEntry.swift" "$MAC_STAGE/Sources/AppEntry.
 cp "$ROOT_DIR/SmartTubeApp/SmartTubeApp/Info-macOS.plist" "$MAC_STAGE/Info.plist"
 cp -R "$ROOT_DIR/SmartTubeApp/SmartTubeApp/Assets.xcassets" "$MAC_STAGE/Assets.xcassets"
 
-# Register AppIcon in Info.plist so Finder and /Applications show the macOS icon
+# Register AppIcon in Info.plist so Finder and /Applications display the macOS icon
 /usr/libexec/PlistBuddy -c "Add :CFBundleIconName string AppIcon" "$MAC_STAGE/Info.plist" 2>/dev/null || true
 /usr/libexec/PlistBuddy -c "Add :CFBundleIconFile string AppIcon" "$MAC_STAGE/Info.plist" 2>/dev/null || true
 
@@ -50,7 +73,7 @@ options:
     macOS: "14.0"
 packages:
   SmartTubeIOS:
-    path: "$ROOT_DIR/SmartTubeIOS"
+    path: "$PACKAGE_DIR"
   Firebase:
     url: https://github.com/firebase/firebase-ios-sdk
     from: 12.0.0
@@ -71,7 +94,7 @@ targets:
         INFOPLIST_FILE: Info.plist
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
-        SWIFT_VERSION: "6.0"
+        SWIFT_VERSION: "$HOST_SWIFT_VERSION"
         ENABLE_HARDENED_RUNTIME: NO
     dependencies:
       - package: SmartTubeIOS
@@ -89,7 +112,8 @@ EOF
     xcodegen generate
 )
 
-echo "==> Building Universal Release SmartTube.app (Apple Silicon arm64 + Intel x86_64)..."
+ARCHS_VALUE="${SMARTTUBE_ARCHS:-arm64 x86_64}"
+echo "==> Building Release SmartTube.app (ARCHS: $ARCHS_VALUE)..."
 BUILD_LOG="$WORK_DIR/xcodebuild-macos.log"
 if ! xcodebuild build \
     -project "$MAC_STAGE/SmartTubeMacBuild.xcodeproj" \
@@ -97,7 +121,7 @@ if ! xcodebuild build \
     -configuration Release \
     -destination "generic/platform=macOS" \
     -derivedDataPath "$DERIVED_DATA" \
-    ARCHS="arm64 x86_64" \
+    ARCHS="$ARCHS_VALUE" \
     ONLY_ACTIVE_ARCH=NO \
     CODE_SIGNING_ALLOWED=NO \
     CODE_SIGNING_REQUIRED=NO \
