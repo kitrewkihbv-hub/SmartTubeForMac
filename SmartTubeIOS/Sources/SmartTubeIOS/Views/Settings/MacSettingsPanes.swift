@@ -492,8 +492,8 @@ struct MacSettingsPaneContent: View {
             settingsCard("Player Engine & External Player Changer") {
                 settingsRow("Built-In Player Engine") {
                     Picker("Built-In Player Engine", selection: $store.settings.useTOSPlayerOnMac) {
-                        Text("IFrame (TOS)").tag(true)
-                        Text("Direct Stream (Ad-Free)").tag(false)
+                        Text("YouTube IFrame").tag(true)
+                        Text("Google Player (Direct)").tag(false)
                     }
                     .pickerStyle(.segmented)
                     .fixedSize()
@@ -501,8 +501,8 @@ struct MacSettingsPaneContent: View {
                 }
                 Text(
                     store.settings.useTOSPlayerOnMac
-                        ? "Uses YouTube's official embedded player for maximum reliability. Switch to Direct Stream for ad-free playback, manual resolution selection, and audio track switching."
-                        : "Uses SmartTube's native AVPlayer direct stream pipeline: ad-free playback, manual 144p–4K resolution picker, multi-language audio tracks, Video Fit/Fill, and Audio-Only mode."
+                        ? "Uses YouTube's official embedded player. Switch to Google Player (Direct) for ultra-fast (~300ms) ad-free playback with Google's clean HTML5 controls, HD quality selector, and 0ms offline video playback."
+                        : "Uses SmartTube's fast Google HTML5 Direct Player: ~300ms startup, ad-free playback, crisp Google HTML5 bottom seek bar & ⋮ menu (Download, Speed, Quality, PiP, Open in Chrome), and instant offline MP4 playback."
                 )
                 .font(.caption)
                 .foregroundStyle(.secondary)

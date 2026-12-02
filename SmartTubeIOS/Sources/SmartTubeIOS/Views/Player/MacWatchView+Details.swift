@@ -82,66 +82,38 @@ extension MacWatchView {
                     flashBanner("Switched to IFrame Player")
                 } label: {
                     if coordinator.isUsingTOSPlayer {
-                        Label("IFrame Player (TOS-compliant)", systemImage: "checkmark")
+                        Label("IFrame Player (YouTube Embed)", systemImage: "checkmark")
                     } else {
-                        Label("IFrame Player (TOS-compliant)", systemImage: "globe")
+                        Label("IFrame Player (YouTube Embed)", systemImage: "globe")
                     }
                 }
 
                 Button {
                     store.settings.useTOSPlayerOnMac = false
                     coordinator.switchEngine(useTOS: false)
-                    flashBanner("Switched to Direct Stream (Ad-Free)")
+                    flashBanner("Switched to Google Player (Direct — Ad-Free)")
                 } label: {
                     if !coordinator.isUsingTOSPlayer {
-                        Label("Direct Stream (AVPlayer — Ad-Free)", systemImage: "checkmark")
+                        Label("Google Player (Direct — Ad-Free)", systemImage: "checkmark")
                     } else {
-                        Label("Direct Stream (AVPlayer — Ad-Free)", systemImage: "bolt.shield.fill")
+                        Label("Google Player (Direct — Ad-Free)", systemImage: "play.rectangle.fill")
                     }
                 }
             }
 
-            if !coordinator.isUsingTOSPlayer, let avVM = coordinator.avVM {
-                Section("Direct Stream Options") {
-                    if !avVM.availableFormats.isEmpty {
-                        Menu("Resolution (\(avVM.selectedFormat?.qualityLabel ?? "Auto"))") {
-                            Button {
-                                avVM.selectFormat(nil)
-                            } label: {
-                                if avVM.selectedFormat == nil {
-                                    Label("Auto", systemImage: "checkmark")
-                                } else {
-                                    Text("Auto")
-                                }
-                            }
-                            ForEach(avVM.availableFormats) { fmt in
+            if !coordinator.isUsingTOSPlayer, let googleVM = coordinator.googleVM {
+                Section("Google Player Options") {
+                    if !googleVM.qualityOptions.isEmpty {
+                        Menu("Quality (\(googleVM.selectedQuality?.label ?? "Auto"))") {
+                            ForEach(googleVM.qualityOptions) { opt in
                                 Button {
-                                    avVM.selectFormat(fmt)
+                                    googleVM.selectQuality(opt)
+                                    flashBanner("Quality: \(opt.label)")
                                 } label: {
-                                    let desc = fmt.codecShortLabel.isEmpty
-                                        ? fmt.qualityLabel
-                                        : "\(fmt.qualityLabel) · \(fmt.codecShortLabel)"
-                                    if avVM.selectedFormat?.id == fmt.id {
-                                        Label(desc, systemImage: "checkmark")
+                                    if googleVM.selectedQuality?.id == opt.id {
+                                        Label(opt.label, systemImage: "checkmark")
                                     } else {
-                                        Text(desc)
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if !avVM.availableAudioTracks.isEmpty {
-                        Menu("Audio Track") {
-                            ForEach(avVM.availableAudioTracks) { track in
-                                Button {
-                                    avVM.selectAudioTrack(track)
-                                } label: {
-                                    let label = track.isOriginal ? "\(track.name) (Original)" : track.name
-                                    if avVM.selectedAudioTrack?.id == track.id {
-                                        Label(label, systemImage: "checkmark")
-                                    } else {
-                                        Text(label)
+                                        Text(opt.label)
                                     }
                                 }
                             }
@@ -168,6 +140,14 @@ extension MacWatchView {
             Divider()
 
             Section("Open Current Video in External Player") {
+                Button {
+                    if coordinator.openDirectStreamInGoogleChrome() {
+                        flashBanner("Opened direct stream in Google Chrome / Browser")
+                    }
+                } label: {
+                    Label("Open Direct Stream in Google Chrome", systemImage: "play.square")
+                }
+
                 ForEach(
                     AppSettings.MacExternalPlayer.allCases.filter { $0 != .builtIn },
                     id: \.self
@@ -198,8 +178,8 @@ extension MacWatchView {
             }
         } label: {
             HStack(spacing: 5) {
-                Image(systemName: coordinator.isUsingTOSPlayer ? "play.tv" : "bolt.shield.fill")
-                Text(coordinator.isUsingTOSPlayer ? "IFrame" : "Direct")
+                Image(systemName: coordinator.isUsingTOSPlayer ? "play.tv" : "play.rectangle.fill")
+                Text(coordinator.isUsingTOSPlayer ? "IFrame" : "Google")
             }
             .font(.caption.weight(.semibold))
             .padding(.horizontal, 12)
@@ -208,7 +188,7 @@ extension MacWatchView {
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
-        .help("Switch Built-In Player Engine or Open in External Player (IINA, VLC, mpv, Browser)")
+        .help("Switch between YouTube IFrame Player and fast Ad-Free Google HTML5 Player, or open in External Player")
     }
 
     var speedSelectorPill: some View {
@@ -294,6 +274,133 @@ extension MacWatchView {
         }
         .background(Color.primary.opacity(0.08), in: Capsule())
     }
+
+    #if ENABLE_DOWNLOADS
+    @ViewBuilder
+    var downloadActionPill: some View {
+        let currentVid = coordinator.currentVideo
+        let vidID = currentVid?.id ?? ""
+        let existing = DownloadStore.shared.existingEntry(for: vidID)
+        let isThisDownloading = downloadService.state.isActive && downloadService.activeVideoId == vidID
+
+        if let existing {
+            Menu {
+                Button {
+                    coordinator.open(
+                        video: existing.video,
+                        api: api,
+                        settings: store.settings,
+                        authToken: auth.accessToken,
+                        sapisid: auth.sapisid,
+                        forceBuiltIn: true
+                    )
+                    flashBanner("Playing offline MP4 in Google Player")
+                } label: {
+                    Label("Play Offline Copy", systemImage: "play.circle.fill")
+                }
+
+                Button {
+                    NSWorkspace.shared.activateFileViewerSelecting([existing.fileURL])
+                } label: {
+                    Label("Show in Finder", systemImage: "folder")
+                }
+
+                Button {
+                    exportDownloadedVideoCopy(existing)
+                } label: {
+                    Label("Save MP4 Copy As…", systemImage: "square.and.arrow.down")
+                }
+
+                Divider()
+
+                Button(role: .destructive) {
+                    DownloadStore.shared.remove(videoId: existing.videoId)
+                    flashBanner("Removed offline download")
+                } label: {
+                    Label("Delete Offline Download", systemImage: "trash")
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(store.settings.resolvedAccentColor)
+                    Text("Downloaded")
+                }
+                .font(.caption.weight(.semibold))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(store.settings.resolvedAccentColor.opacity(0.14), in: Capsule())
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("Saved for offline playback in Downloads")
+        } else if isThisDownloading {
+            Button {
+                downloadService.reset()
+                flashBanner("Download cancelled")
+            } label: {
+                let pctText: String = {
+                    switch downloadService.state {
+                    case .fetching: return "Fetching…"
+                    case .downloading(let p): return "Downloading \(Int((p * 100).rounded()))%"
+                    case .saving: return "Saving MP4…"
+                    default: return "Downloading…"
+                    }
+                }()
+                HStack(spacing: 6) {
+                    ProgressView()
+                        .controlSize(.mini)
+                    Text(pctText)
+                        .monospacedDigit()
+                }
+                .font(.caption.weight(.semibold))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(store.settings.resolvedAccentColor.opacity(0.14), in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .help("Click to cancel download")
+        } else {
+            Button {
+                guard var v = currentVid else { return }
+                if v.title.isEmpty { v.title = coordinator.displayTitle }
+                if v.channelTitle.isEmpty { v.channelTitle = coordinator.displayChannelTitle }
+                if (v.duration ?? 0) <= 0, coordinator.currentDuration > 0 {
+                    v.duration = coordinator.currentDuration
+                }
+                downloadService.download(video: v)
+                flashBanner("Downloading video to Downloads…")
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "arrow.down.circle")
+                    Text("Download")
+                }
+                .font(.caption.weight(.semibold))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Color.primary.opacity(0.08), in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(downloadService.state.isActive)
+            .opacity(downloadService.state.isActive ? 0.5 : 1)
+            .help("Download MP4 to watch offline in the Downloads tab")
+        }
+    }
+
+    private func exportDownloadedVideoCopy(_ entry: DownloadedVideo) {
+        let panel = NSSavePanel()
+        let cleanTitle = entry.title
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: " -")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        panel.nameFieldStringValue = "\(cleanTitle.isEmpty ? entry.videoId : cleanTitle).mp4"
+        panel.canCreateDirectories = true
+        if panel.runModal() == .OK, let dest = panel.url {
+            try? FileManager.default.removeItem(at: dest)
+            try? FileManager.default.copyItem(at: entry.fileURL, to: dest)
+            flashBanner("Saved MP4 to \(dest.lastPathComponent)")
+        }
+    }
+    #endif
 
     var saveMenuPill: some View {
         Menu {
@@ -401,9 +508,9 @@ extension MacWatchView {
                     coordinator.switchEngine(useTOS: true)
                 } label: {
                     if coordinator.isUsingTOSPlayer {
-                        Label("YouTube Embed (Recommended)", systemImage: "checkmark")
+                        Label("YouTube IFrame Player", systemImage: "checkmark")
                     } else {
-                        Text("YouTube Embed (Recommended)")
+                        Text("YouTube IFrame Player")
                     }
                 }
                 Button {
@@ -411,9 +518,9 @@ extension MacWatchView {
                     coordinator.switchEngine(useTOS: false)
                 } label: {
                     if !coordinator.isUsingTOSPlayer {
-                        Label("Direct Stream (AVPlayer)", systemImage: "checkmark")
+                        Label("Google Player (Direct — Ad-Free)", systemImage: "checkmark")
                     } else {
-                        Text("Direct Stream (AVPlayer)")
+                        Text("Google Player (Direct — Ad-Free)")
                     }
                 }
             }

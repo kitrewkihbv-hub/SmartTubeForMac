@@ -143,12 +143,12 @@ struct MacSettingsSplitView: View {
             category: .watchAndChat
         ),
         SearchableSettingItem(
-            id: "player.engine", title: "Player Engine & External Player Changer (IINA, VLC, mpv)",
+            id: "player.engine", title: "Player Engine (Google Direct Player / IFrame) & External Player",
             description:
-                "Switch between IFrame Player and Direct Stream (Ad-Free AVPlayer), or set IINA, VLC, mpv, or Browser as external player.",
+                "Switch between YouTube IFrame Player and fast Ad-Free Google HTML5 Direct Player, or open in Chrome, IINA, VLC, or mpv.",
             keywords: [
                 "player", "changer", "external", "external player", "iina", "vlc", "mpv",
-                "browser", "engine", "iframe", "direct", "avplayer", "ad-free", "tos",
+                "chrome", "browser", "engine", "iframe", "direct", "google", "html5", "ad-free",
             ],
             category: .playerAndPiP
         ),

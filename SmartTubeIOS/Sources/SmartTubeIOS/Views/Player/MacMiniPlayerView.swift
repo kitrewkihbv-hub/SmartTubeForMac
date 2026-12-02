@@ -107,6 +107,11 @@ struct MacMiniPlayerView: View {
                             tosVM?.startIfNeededWhenWindowReady()
                         }
                     )
+                } else if let googleVM = coordinator.googleVM {
+                    YouTubeWebPlayerView(
+                        webView: googleVM.webView,
+                        reattachToken: coordinator.webViewReattachToken
+                    )
                 } else if let avVM = coordinator.avVM {
                     PlayerNSLayerView(
                         player: avVM.player,

@@ -8,6 +8,7 @@ enum MacSidebarDestination: String, Hashable, Identifiable {
     case home
     case subscriptions
     case library
+    case downloads
     case search
     case settings
 
@@ -18,6 +19,7 @@ enum MacSidebarDestination: String, Hashable, Identifiable {
         case .home: return "Home"
         case .subscriptions: return "Subscriptions"
         case .library: return "Library"
+        case .downloads: return "Downloads"
         case .search: return "Search Results"
         case .settings: return "Settings"
         }
@@ -28,6 +30,7 @@ enum MacSidebarDestination: String, Hashable, Identifiable {
         case .home: return "house"
         case .subscriptions: return "rectangle.stack.person.crop"
         case .library: return "books.vertical"
+        case .downloads: return "arrow.down.circle"
         case .search: return "magnifyingglass"
         case .settings: return "slider.horizontal.3"
         }
@@ -38,6 +41,7 @@ enum MacSidebarDestination: String, Hashable, Identifiable {
         case .home: return "house.fill"
         case .subscriptions: return "rectangle.stack.person.crop.fill"
         case .library: return "books.vertical.fill"
+        case .downloads: return "arrow.down.circle.fill"
         case .search: return "magnifyingglass"
         case .settings: return "slider.horizontal.3"
         }

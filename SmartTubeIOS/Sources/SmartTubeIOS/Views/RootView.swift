@@ -50,11 +50,16 @@ public struct RootView: View {
         .onChange(of: cardDownloadService.state) { _, newState in
             switch newState {
             case .done:
+                #if os(macOS)
+                // Silent reset on macOS — Watch Page pill & Sidebar Downloads badge update live!
+                cardDownloadService.reset()
+                #else
                 cardDownloadAlertItem = DownloadAlertItem(
                     title: String(localized: "Saved to Gallery", bundle: .module),
                     message: String(localized: "Video has been saved to your Photos library.", bundle: .module)
                 )
                 cardDownloadService.reset()
+                #endif
             case .failed(let reason):
                 cardDownloadAlertItem = DownloadAlertItem(
                     title: String(localized: "Download Failed", bundle: .module),
@@ -387,6 +392,9 @@ struct MainSidebarView: View {
     @Environment(SettingsStore.self) private var store
     @Environment(\.innerTubeAPI) private var api
     @Environment(\.colorScheme) private var colorScheme
+    #if ENABLE_DOWNLOADS
+    @Environment(VideoDownloadService.self) private var downloadService
+    #endif
 
     @State private var searchVM = SearchViewModel()
     @State private var playerCoordinator = MacPlayerCoordinator()
@@ -397,7 +405,7 @@ struct MainSidebarView: View {
     @State private var miniPlayerDragDelta: CGSize = .zero
 
     private static let browseItems: [MacSidebarDestination] = [
-        .home, .subscriptions, .library, .search,
+        .home, .subscriptions, .library, .downloads, .search,
     ]
 
     private var sidebarSelectionBinding: Binding<MacSidebarDestination?> {
@@ -536,6 +544,14 @@ struct MainSidebarView: View {
         }
         .environment(searchVM)
         .environment(playerCoordinator)
+        #if ENABLE_DOWNLOADS
+        .environment(DownloadStore.shared)
+        .onAppear {
+            playerCoordinator.onDownloadRequested = { [downloadService] video in
+                downloadService.download(video: video)
+            }
+        }
+        #endif
         .onChange(of: browseVM.deepLinkedVideo) { _, video in
             guard let video else { return }
             playerCoordinator.open(
@@ -575,9 +591,27 @@ struct MainSidebarView: View {
         List(selection: sidebarSelectionBinding) {
             Section("Browse") {
                 ForEach(Self.browseItems) { item in
-                    Label(item.title, systemImage: selectedDestination == item ? item.activeIcon : item.icon)
-                        .tag(item)
-                        .accessibilityIdentifier("sidebar.\(item.rawValue)")
+                    HStack(spacing: 6) {
+                        Label(item.title, systemImage: selectedDestination == item ? item.activeIcon : item.icon)
+                        Spacer(minLength: 4)
+                        #if ENABLE_DOWNLOADS
+                        if item == .downloads {
+                            if downloadService.state.isActive {
+                                ProgressView()
+                                    .controlSize(.mini)
+                            } else if !DownloadStore.shared.entries.isEmpty {
+                                Text("\(DownloadStore.shared.entries.count)")
+                                    .font(.caption2.monospacedDigit().weight(.bold))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color.primary.opacity(0.08), in: Capsule())
+                            }
+                        }
+                        #endif
+                    }
+                    .tag(item)
+                    .accessibilityIdentifier("sidebar.\(item.rawValue)")
                 }
             }
 
@@ -741,6 +775,19 @@ struct MainSidebarView: View {
                 LibraryView()
             }
             .id(MacSidebarDestination.library)
+        case .downloads:
+            #if ENABLE_DOWNLOADS
+            NavigationStack {
+                DownloadsView()
+                    .environment(DownloadStore.shared)
+            }
+            .id(MacSidebarDestination.downloads)
+            #else
+            NavigationStack {
+                LibraryView()
+            }
+            .id(MacSidebarDestination.downloads)
+            #endif
         case .search:
             NavigationStack {
                 SearchView()

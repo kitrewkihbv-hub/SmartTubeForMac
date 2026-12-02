@@ -165,6 +165,7 @@ struct AppEntry: App {
                 .environment(\.innerTubeAPI, api)
                 #if ENABLE_DOWNLOADS
                 .environment(cardDownloadService)
+                .environment(DownloadStore.shared)
                 #endif
                 .onChange(of: authService.accessToken, initial: true) { _, newToken in
                     Task {
@@ -209,6 +210,10 @@ struct AppEntry: App {
                 .environment(browseViewModel)
                 .environment(settingsStore)
                 .environment(\.innerTubeAPI, api)
+                #if ENABLE_DOWNLOADS
+                .environment(cardDownloadService)
+                .environment(DownloadStore.shared)
+                #endif
                 .preferredColorScheme(settingsStore.settings.themeName.colorScheme)
                 .tint(settingsStore.settings.effectiveTintColor)
                 .frame(minWidth: 780, minHeight: 540)

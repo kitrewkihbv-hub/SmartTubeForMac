@@ -45,7 +45,10 @@ public final class MacPlayerCoordinator {
     public private(set) var queueVideos: [Video] = []
 
     var tosVM: TOSPlayerViewModel?
+    var googleVM: MacGooglePlayerViewModel?
     var avVM: PlaybackViewModel?
+    /// Callback wired by RootView / WatchView to trigger an offline download of the active video.
+    public var onDownloadRequested: ((Video) -> Void)?
 
     private var detailsTask: Task<Void, Never>?
     private var pipController: MacPiPWindowController?
@@ -136,12 +139,18 @@ public final class MacPlayerCoordinator {
         if isUsingTOSPlayer {
             return tosVM?.currentTime ?? 0
         }
+        if let googleVM {
+            return googleVM.currentTime
+        }
         return avVM?.currentTime ?? 0
     }
 
     public var currentDuration: Double {
         if isUsingTOSPlayer {
             return tosVM?.duration ?? currentVideo?.duration ?? 0
+        }
+        if let googleVM {
+            return googleVM.duration > 0 ? googleVM.duration : (currentVideo?.duration ?? 0)
         }
         return avVM?.duration ?? currentVideo?.duration ?? 0
     }
@@ -151,16 +160,31 @@ public final class MacPlayerCoordinator {
             let state = tosVM?.playerState ?? .unstarted
             return state == .playing || state == .buffering
         }
+        if let googleVM {
+            return googleVM.isPlaying
+        }
         return avVM?.isPlaying == true
     }
 
     public var relatedVideos: [Video] {
-        let raw = isUsingTOSPlayer ? (tosVM?.relatedVideos ?? []) : (avVM?.relatedVideos ?? [])
-        return raw
+        if isUsingTOSPlayer {
+            return tosVM?.relatedVideos ?? []
+        }
+        if let googleVM {
+            return googleVM.relatedVideos
+        }
+        return avVM?.relatedVideos ?? []
     }
 
     public var chapters: [Chapter] {
-        let vmChapters = isUsingTOSPlayer ? (tosVM?.chapters ?? []) : (avVM?.chapters ?? [])
+        let vmChapters: [Chapter]
+        if isUsingTOSPlayer {
+            vmChapters = tosVM?.chapters ?? []
+        } else if let googleVM {
+            vmChapters = googleVM.chapters
+        } else {
+            vmChapters = avVM?.chapters ?? []
+        }
         if !vmChapters.isEmpty { return vmChapters }
         return watchDetails?.chapters ?? []
     }
@@ -169,12 +193,18 @@ public final class MacPlayerCoordinator {
         if isUsingTOSPlayer {
             return tosVM?.comments.comments ?? []
         }
+        if let googleVM {
+            return googleVM.comments.comments
+        }
         return avVM?.comments.comments ?? []
     }
 
     public var isLoadingComments: Bool {
         if isUsingTOSPlayer {
             return tosVM?.comments.isLoading == true
+        }
+        if let googleVM {
+            return googleVM.comments.isLoading
         }
         return avVM?.comments.isLoading == true
     }
@@ -183,12 +213,18 @@ public final class MacPlayerCoordinator {
         if isUsingTOSPlayer {
             return tosVM?.likeStatus ?? .none
         }
+        if let googleVM {
+            return googleVM.likeStatus
+        }
         return avVM?.likeStatus ?? .none
     }
 
     public var sponsorSegments: [SponsorSegment] {
         if isUsingTOSPlayer {
             return tosVM?.sponsorSegments ?? []
+        }
+        if let googleVM {
+            return googleVM.sponsorSegments
         }
         return avVM?.sponsorSegments ?? []
     }
@@ -221,7 +257,8 @@ public final class MacPlayerCoordinator {
         lastAuthToken = authToken
         lastSAPISID = sapisid
 
-        if !forceBuiltIn && settings.macExternalPlayer != .builtIn {
+        let isLocalOfflineVideo = (video.localFileURL != nil)
+        if !forceBuiltIn && !isLocalOfflineVideo && settings.macExternalPlayer != .builtIn {
             if isActivelyPlaying {
                 togglePlayPause()
             }
@@ -229,7 +266,10 @@ public final class MacPlayerCoordinator {
             return
         }
 
-        if currentVideo?.id == video.id, tosVM != nil || avVM != nil {
+        if currentVideo?.id == video.id,
+            !isLocalOfflineVideo,
+            tosVM != nil || googleVM != nil || avVM != nil
+        {
             if isPiPActive {
                 closePiPWindowOnly()
             }
@@ -254,7 +294,8 @@ public final class MacPlayerCoordinator {
         isTheaterMode = settings.defaultTheaterMode
         presentation = .watchPage
 
-        let useTOS = settings.useTOSPlayerOnMac
+        // Offline downloaded videos ALWAYS open instantaneously in the Google HTML5 Direct Player
+        let useTOS = isLocalOfflineVideo ? false : settings.useTOSPlayerOnMac
         startEngine(
             useTOS: useTOS,
             video: video,
@@ -264,7 +305,9 @@ public final class MacPlayerCoordinator {
             authToken: authToken,
             sapisid: sapisid
         )
-        loadWatchMetadata(for: video, api: api, settings: settings)
+        if !isLocalOfflineVideo {
+            loadWatchMetadata(for: video, api: api, settings: settings)
+        }
         refreshQueueSnapshot()
     }
 
@@ -292,9 +335,11 @@ public final class MacPlayerCoordinator {
 
     /// Keeps coordinator settings in sync with SettingsStore and live-switches engines if changed.
     public func syncSettings(_ settings: AppSettings) {
-        let engineChanged = settings.useTOSPlayerOnMac != isUsingTOSPlayer
+        let isLocalOffline = (currentVideo?.localFileURL != nil)
+        let engineChanged = !isLocalOffline && (settings.useTOSPlayerOnMac != isUsingTOSPlayer)
         lastSettings = settings
         tosVM?.updateSettings(settings)
+        googleVM?.updateSettings(settings)
         avVM?.updateSettings(settings)
         if engineChanged, currentVideo != nil {
             switchEngine(useTOS: settings.useTOSPlayerOnMac)
@@ -611,6 +656,8 @@ public final class MacPlayerCoordinator {
             } else {
                 tosVM.play()
             }
+        } else if let googleVM {
+            googleVM.togglePlayPause()
         } else if let avVM {
             avVM.togglePlayPause()
         }
@@ -620,6 +667,8 @@ public final class MacPlayerCoordinator {
         let clamped = max(0, seconds)
         if isUsingTOSPlayer {
             tosVM?.seekTo(clamped)
+        } else if let googleVM {
+            googleVM.seek(to: clamped)
         } else {
             avVM?.seek(to: clamped)
         }
@@ -628,6 +677,8 @@ public final class MacPlayerCoordinator {
     public func seekRelative(_ delta: Double) {
         if isUsingTOSPlayer {
             tosVM?.seekRelative(delta)
+        } else if let googleVM {
+            googleVM.seekRelative(delta)
         } else {
             avVM?.seekRelative(seconds: delta)
         }
@@ -636,6 +687,8 @@ public final class MacPlayerCoordinator {
     public func setPlaybackSpeed(_ speed: Double) {
         if isUsingTOSPlayer {
             tosVM?.setPlaybackRate(speed)
+        } else if let googleVM {
+            googleVM.setPlaybackSpeed(speed)
         } else {
             avVM?.setPlaybackSpeed(speed)
         }
@@ -644,6 +697,8 @@ public final class MacPlayerCoordinator {
     public func toggleLike() {
         if isUsingTOSPlayer {
             tosVM?.like()
+        } else if let googleVM {
+            googleVM.like()
         } else {
             avVM?.like()
         }
@@ -652,9 +707,39 @@ public final class MacPlayerCoordinator {
     public func toggleDislike() {
         if isUsingTOSPlayer {
             tosVM?.dislike()
+        } else if let googleVM {
+            googleVM.dislike()
         } else {
             avVM?.dislike()
         }
+    }
+
+    /// Resolves and opens the direct stream URL in Google Chrome (or default browser).
+    @discardableResult
+    public func openDirectStreamInGoogleChrome() -> Bool {
+        if let googleVM {
+            if isActivelyPlaying { googleVM.pause() }
+            return googleVM.openCurrentStreamInGoogleChrome()
+        }
+        guard let video = currentVideo else { return false }
+        if isActivelyPlaying { togglePlayPause() }
+        if let api = lastAPI {
+            let vid = video.id
+            Task { @MainActor in
+                if let info = try? await api.fetchPlayerInfoForDownload(videoId: vid),
+                    let directURL = info.bestMuxedDownloadURL
+                {
+                    _ = MacGooglePlayerViewModel.openURLPreferringGoogleChrome(directURL)
+                } else if let watchURL = URL(string: "https://www.youtube.com/watch?v=\(vid)") {
+                    _ = MacGooglePlayerViewModel.openURLPreferringGoogleChrome(watchURL)
+                }
+            }
+            return true
+        }
+        if let watchURL = URL(string: "https://www.youtube.com/watch?v=\(video.id)") {
+            return MacGooglePlayerViewModel.openURLPreferringGoogleChrome(watchURL)
+        }
+        return false
     }
 
     public func playPrevious() {
@@ -701,6 +786,8 @@ public final class MacPlayerCoordinator {
         guard let videoId = currentVideo?.id else { return }
         if isUsingTOSPlayer {
             tosVM?.loadComments()
+        } else if let googleVM {
+            googleVM.comments.load(videoId: videoId)
         } else {
             avVM?.comments.load(videoId: videoId)
         }
@@ -796,25 +883,36 @@ public final class MacPlayerCoordinator {
             }
             vm.loadComments()
         } else {
-            let vm = PlaybackViewModel(api: api, settings: settings)
-            vm.updateSettings(settings)
-            vm.updateAuthToken(authToken)
-            vm.updateSAPISID(sapisid)
-            vm.load(video: video)
-            vm.setPlaybackSpeed(settings.playbackSpeed)
-            vm.comments.load(videoId: video.id)
-            if startTime > 1 {
-                Task { @MainActor in
-                    for _ in 0..<20 {
-                        try? await Task.sleep(for: .milliseconds(250))
-                        if vm.isPlaying || vm.duration > 0 {
-                            vm.seek(to: startTime)
-                            break
-                        }
-                    }
+            let vm = MacGooglePlayerViewModel(
+                video: video,
+                startTime: startTime,
+                api: api,
+                settings: settings
+            )
+            vm.onToggleFullscreen = { [weak self] in
+                self?.toggleTrueFullscreen()
+            }
+            vm.onTogglePiP = { [weak self] in
+                self?.togglePiP()
+            }
+            vm.onRequestDownload = { [weak self] in
+                guard let self, let v = self.currentVideo else { return }
+                self.onDownloadRequested?(v)
+            }
+            vm.onOpenInChrome = { [weak self] in
+                _ = self?.openDirectStreamInGoogleChrome()
+            }
+            vm.onVideoEnded = { [weak self] in
+                guard let self else { return }
+                if self.lastSettings.autoplayEnabled && self.currentVideo?.localFileURL == nil {
+                    self.playNext()
                 }
             }
-            avVM = vm
+            vm.onUnplayableFallbackToTOS = { [weak self] in
+                guard let self, !self.isUsingTOSPlayer, self.currentVideo?.localFileURL == nil else { return }
+                self.switchEngine(useTOS: true)
+            }
+            googleVM = vm
         }
     }
 
@@ -860,6 +958,10 @@ public final class MacPlayerCoordinator {
             tosVM.cancel()
         }
         tosVM = nil
+        if let googleVM {
+            googleVM.stop()
+        }
+        googleVM = nil
         if let avVM {
             avVM.stop()
         }

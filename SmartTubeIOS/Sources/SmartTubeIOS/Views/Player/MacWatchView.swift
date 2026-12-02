@@ -17,6 +17,9 @@ struct MacWatchView: View {
     @Environment(AuthService.self) var auth
     @Environment(\.innerTubeAPI) var api
     @Environment(\.colorScheme) var colorScheme
+    #if ENABLE_DOWNLOADS
+    @Environment(VideoDownloadService.self) var downloadService
+    #endif
 
     @State var isDescriptionExpanded = false
     @State var selectedRightTab: AppSettings.WatchRightPanelTab = .upNext
@@ -331,6 +334,35 @@ struct MacWatchView: View {
                         tosVM.undoAutoSkip()
                     }
                 }
+            } else if let googleVM = coordinator.googleVM {
+                YouTubeWebPlayerView(
+                    webView: googleVM.webView,
+                    reattachToken: coordinator.webViewReattachToken
+                )
+                .id("google-\(googleVM.videoId)")
+                if googleVM.isLoading {
+                    ProgressView()
+                        .controlSize(.large)
+                        .tint(.white)
+                        .allowsHitTesting(false)
+                }
+                if let seg = googleVM.currentToastSegment {
+                    sponsorToastButton(
+                        title: "Skip \(seg.category.displayName)",
+                        icon: "forward.fill"
+                    ) {
+                        googleVM.seek(to: seg.end)
+                        googleVM.currentToastSegment = nil
+                    }
+                }
+                if let autoSeg = googleVM.recentAutoSkip {
+                    sponsorToastButton(
+                        title: "Skipped \(autoSeg.category.displayName) — Undo",
+                        icon: "arrow.uturn.backward"
+                    ) {
+                        googleVM.undoAutoSkip()
+                    }
+                }
             } else if let avVM = coordinator.avVM {
                 PlayerNSLayerView(
                     player: avVM.player,
@@ -530,6 +562,9 @@ struct MacWatchView: View {
                     ) {
                         coordinator.toggleTrueFullscreen()
                     }
+                    #if ENABLE_DOWNLOADS
+                    downloadActionPill
+                    #endif
                     saveMenuPill
                     shareMenuPill
                     moreOptionsMenuPill

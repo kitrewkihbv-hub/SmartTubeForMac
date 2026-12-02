@@ -195,11 +195,21 @@ struct ShortsCardView: View {
             Button {
                 downloadService.download(video: video)
             } label: {
+                #if os(macOS)
+                if DownloadStore.shared.isDownloaded(video.id) {
+                    Label("Re-Download Offline MP4", systemImage: "checkmark.circle.fill")
+                } else if downloadService.state.isActive {
+                    Label("Downloading…", systemImage: AppSymbol.download)
+                } else {
+                    Label("Download for Offline", systemImage: AppSymbol.download)
+                }
+                #else
                 if downloadService.state.isActive {
                     Label("Downloading…", systemImage: AppSymbol.download)
                 } else {
                     Label("Download to Gallery", systemImage: AppSymbol.download)
                 }
+                #endif
             }
             .disabled(downloadService.state.isActive)
             #endif
