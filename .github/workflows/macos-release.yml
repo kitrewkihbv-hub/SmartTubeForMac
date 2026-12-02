@@ -55,9 +55,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v5.1-morphe-macos"
-          TITLE="SmartTube for macOS — Morphe Overhaul"
-          NOTES=$'### SmartTube for macOS (Morphe Edition)\n\nChoose whichever install style you prefer:\n- **`SmartTube-macOS.app.zip`** *(BoringNotch style)* — Unzip and drag `SmartTube.app` straight into `/Applications`.\n- **`SmartTube-macOS.dmg`** — Open the disk image and drag `SmartTube` onto `Applications`.\n\n> **First Launch Tip (macOS Gatekeeper):** Because this open-source build is ad-hoc signed, if macOS blocks first launch, run:\n> ```bash\n> xattr -cr /Applications/SmartTube.app\n> ```\n> or go to **System Settings → Privacy & Security → Open Anyway**.'
+          TAG="v5.2-morphe-macos"
+          TITLE="SmartTube for macOS v5.2 — Morphe Overhaul (UI, Navigation & Playback Fix)"
+          NOTES=$'### SmartTube for macOS v5.2 (Morphe Edition)\n\n#### What’s Fixed in v5.2\n- **Fixed Home ↔ Subscriptions blinking loop:** Eliminated recursive `NotificationCenter` section re-posting in `MainSidebarView`.\n- **Fixed Library & Sidebar navigation:** Restored native macOS `.sidebar` `List` selection with isolated per-tab `NavigationStack` containers.\n- **Always-visible Settings:** Placed **Settings** directly in the primary sidebar list AND added a dedicated **⚙️ Settings** button (`⌘,`) to the top toolbar.\n- **Fixed opening & playing videos:** Converted macOS video cards to native `Button` controls without hover state churn, wired window-attached `WKWebView` startup with 0.2s inline load, and added automatic fallback to the Direct Stream (`AVPlayer`) engine on embed-restricted videos.\n\n#### Install\n- **`SmartTube-macOS.app.zip`** *(BoringNotch style)* — Unzip and drag `SmartTube.app` into `/Applications` (choose **Replace**).\n- **`SmartTube-macOS.dmg`** — Open the disk image and drag `SmartTube` onto `Applications` (choose **Replace**).\n\n> **First Launch Tip (macOS Gatekeeper):** Because this open-source build is ad-hoc signed, clear quarantine after replacing `/Applications/SmartTube.app`:\n> ```bash\n> xattr -cr /Applications/SmartTube.app\n> ```'
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" \
               releases/SmartTube-macOS.app.zip \
@@ -72,4 +72,11 @@ jobs:
               --target "${{ github.sha }}" \
               --title "$TITLE" \
               --notes "$NOTES"
+          fi
+          if gh release view "v5.1-morphe-macos" >/dev/null 2>&1; then
+            gh release upload "v5.1-morphe-macos" \
+              releases/SmartTube-macOS.app.zip \
+              releases/SmartTube-macOS.dmg \
+              releases/SHA256SUMS.txt \
+              --clobber
           fi

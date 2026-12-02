@@ -477,6 +477,8 @@ public final class MacPlayerCoordinator {
             tosVM = vm
             Task { @MainActor in
                 await vm.prepareAuthentication(token: authToken, sapisid: sapisid)
+                // Safety fallback if the view Started in PiP before Watch Page mounted:
+                try? await Task.sleep(for: .milliseconds(350))
                 vm.startIfNeededWhenWindowReady()
                 let savedPos = startTime > 0
                     ? startTime

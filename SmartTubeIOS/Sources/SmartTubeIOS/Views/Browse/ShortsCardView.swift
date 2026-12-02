@@ -30,6 +30,25 @@ struct ShortsCardView: View {
     }
 
     var body: some View {
+        Group {
+            #if os(macOS)
+            Button(action: onTap) {
+                shortsCardContent
+            }
+            .buttonStyle(.plain)
+            .contextMenu { shortsContextMenu }
+            #else
+            shortsCardContent
+                .onTapGesture(perform: onTap)
+                .contextMenu { shortsContextMenu }
+            #endif
+        }
+        .alert(item: $watchLaterAlert) { item in
+            Alert(title: Text(item.title), message: Text(item.message), dismissButton: .default(Text("OK")))
+        }
+    }
+
+    private var shortsCardContent: some View {
         ZStack(alignment: .bottom) {
             ThumbnailFillView(primaryURL: primaryURL, fallbackURLs: video.thumbnailFallbackURLs)
 
@@ -62,8 +81,10 @@ struct ShortsCardView: View {
             }
         }
         .contentShape(Rectangle())
-        .onTapGesture(perform: onTap)
-        .contextMenu {
+    }
+
+    @ViewBuilder
+    private var shortsContextMenu: some View {
             #if !os(tvOS)
             if let shareURL = video.shareURL {
                 ShareLink(item: shareURL) {
@@ -182,9 +203,5 @@ struct ShortsCardView: View {
             }
             .disabled(downloadService.state.isActive)
             #endif
-        }
-        .alert(item: $watchLaterAlert) { item in
-            Alert(title: Text(item.title), message: Text(item.message), dismissButton: .default(Text("OK")))
-        }
     }
 }

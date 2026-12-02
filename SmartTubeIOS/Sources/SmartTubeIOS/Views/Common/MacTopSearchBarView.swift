@@ -334,6 +334,30 @@ struct MacTopSearchBarView: View {
                 quickMorpheMiniStudio
             }
 
+            // Direct Settings Button (always visible even when sidebar is collapsed; ⌘,)
+            let isOnSettings = coordinator.presentation != .watchPage && selectedDestination == .settings
+            Button {
+                selectedDestination = .settings
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: isOnSettings ? "gearshape.fill" : "gearshape")
+                        .font(.system(size: 13, weight: .semibold))
+                    Text("Settings")
+                        .font(.caption.weight(.semibold))
+                }
+                .foregroundStyle(isOnSettings ? .white : .primary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(
+                    isOnSettings ? store.settings.resolvedAccentColor : Color.primary.opacity(0.07),
+                    in: Capsule()
+                )
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut(",", modifiers: .command)
+            .help("Open SmartTube & Morphe Settings (⌘,)")
+            .accessibilityIdentifier("global.settingsButton")
+
             // Multi-Account Switcher Pill
             Button {
                 showAccountPopover.toggle()
@@ -447,6 +471,24 @@ struct MacTopSearchBarView: View {
                 .font(.caption)
             Toggle("Ambient Cinema Glow", isOn: $store.settings.ambientModeEnabled)
                 .font(.caption)
+
+            Divider()
+
+            Button {
+                showQuickMorphePopover = false
+                selectedDestination = .settings
+            } label: {
+                HStack {
+                    Image(systemName: "gearshape.fill")
+                    Text("Open All Settings…")
+                    Spacer()
+                    Text("⌘,")
+                        .foregroundStyle(.secondary)
+                }
+                .font(.caption.weight(.semibold))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
         }
         .padding(14)
         .frame(width: 265)

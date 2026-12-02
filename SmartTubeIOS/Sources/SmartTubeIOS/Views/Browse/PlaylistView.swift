@@ -115,6 +115,31 @@ public struct PlaylistView: View {
                         .padding(.vertical, 6)
                         .accessibilityIdentifier("video.card.\(video.id)")
                         .onAppear { vm.loadMoreIfNeeded(lastVideo: video) }
+                        #elseif os(macOS)
+                        Button {
+                            Task { @MainActor in
+                                let captured = displayVideos
+                                await CurrentQueueStore.shared.replaceAll(with: captured)
+                                let startIdx =
+                                    video.playlistIndex ?? captured.firstIndex(where: { $0.id == video.id }) ?? 0
+                                let toPlay = await CurrentQueueStore.shared.videoAt(index: startIdx) ?? video
+                                macPlayerCoordinator?.open(
+                                    video: toPlay,
+                                    api: api,
+                                    settings: store.settings,
+                                    authToken: auth.accessToken,
+                                    sapisid: auth.sapisid
+                                )
+                            }
+                        } label: {
+                            VideoCardView(video: video, compact: true, currentPlaylistId: playlistId)
+                                .padding(.horizontal)
+                                .padding(.vertical, 6)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("video.card.\(video.id)")
+                        .onAppear { vm.loadMoreIfNeeded(lastVideo: video) }
                         #else
                         VideoCardView(video: video, compact: true, currentPlaylistId: playlistId)
                             .padding(.horizontal)
@@ -129,21 +154,6 @@ public struct PlaylistView: View {
                                         video.playlistIndex ?? captured.firstIndex(where: { $0.id == video.id }) ?? 0
                                     let toPlay = await CurrentQueueStore.shared.videoAt(index: startIdx) ?? video
                                     playerRouter.open(video: toPlay, api: api)
-                                }
-                                #elseif os(macOS)
-                                Task { @MainActor in
-                                    let captured = displayVideos
-                                    await CurrentQueueStore.shared.replaceAll(with: captured)
-                                    let startIdx =
-                                        video.playlistIndex ?? captured.firstIndex(where: { $0.id == video.id }) ?? 0
-                                    let toPlay = await CurrentQueueStore.shared.videoAt(index: startIdx) ?? video
-                                    macPlayerCoordinator?.open(
-                                        video: toPlay,
-                                        api: api,
-                                        settings: store.settings,
-                                        authToken: auth.accessToken,
-                                        sapisid: auth.sapisid
-                                    )
                                 }
                                 #else
                                 selectedVideo = video
@@ -203,6 +213,30 @@ public struct PlaylistView: View {
                     spacing: videoGridRowSpacing
                 ) {
                     ForEach(displayVideos) { video in
+                        #if os(macOS)
+                        Button {
+                            Task { @MainActor in
+                                let captured = displayVideos
+                                await CurrentQueueStore.shared.replaceAll(with: captured)
+                                let startIdx =
+                                    video.playlistIndex ?? captured.firstIndex(where: { $0.id == video.id }) ?? 0
+                                let toPlay = await CurrentQueueStore.shared.videoAt(index: startIdx) ?? video
+                                macPlayerCoordinator?.open(
+                                    video: toPlay,
+                                    api: api,
+                                    settings: store.settings,
+                                    authToken: auth.accessToken,
+                                    sapisid: auth.sapisid
+                                )
+                            }
+                        } label: {
+                            VideoCardView(video: video, compact: false, currentPlaylistId: playlistId)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("video.card.\(video.id)")
+                        .onAppear { vm.loadMoreIfNeeded(lastVideo: video) }
+                        #else
                         VideoCardView(video: video, compact: false, currentPlaylistId: playlistId)
                             .accessibilityIdentifier("video.card.\(video.id)")
                             .onTapGesture {
@@ -215,21 +249,6 @@ public struct PlaylistView: View {
                                     let toPlay = await CurrentQueueStore.shared.videoAt(index: startIdx) ?? video
                                     playerRouter.open(video: toPlay, api: api)
                                 }
-                                #elseif os(macOS)
-                                Task { @MainActor in
-                                    let captured = displayVideos
-                                    await CurrentQueueStore.shared.replaceAll(with: captured)
-                                    let startIdx =
-                                        video.playlistIndex ?? captured.firstIndex(where: { $0.id == video.id }) ?? 0
-                                    let toPlay = await CurrentQueueStore.shared.videoAt(index: startIdx) ?? video
-                                    macPlayerCoordinator?.open(
-                                        video: toPlay,
-                                        api: api,
-                                        settings: store.settings,
-                                        authToken: auth.accessToken,
-                                        sapisid: auth.sapisid
-                                    )
-                                }
                                 #else
                                 Task { @MainActor in
                                     let captured = displayVideos
@@ -241,6 +260,7 @@ public struct PlaylistView: View {
                                 #endif
                             }
                             .onAppear { vm.loadMoreIfNeeded(lastVideo: video) }
+                        #endif
                     }
                 }
                 .id(isLandscapeLayout)  // reset on column-count change — see VideoGridSection (#82)

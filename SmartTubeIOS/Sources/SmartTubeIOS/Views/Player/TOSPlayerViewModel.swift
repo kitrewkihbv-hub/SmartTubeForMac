@@ -434,8 +434,13 @@ final class TOSPlayerViewModel: NSObject {
         // RootView.swift `--uitesting-inline-tos`), the WKWebView is visible
         // from frame 1, so we use a much smaller delay there. Production still
         // uses the cover-present, where a small delay is still needed.
+        #if os(macOS)
+        let useInlinePresentation = true
+        let delaySeconds: TimeInterval = 0.2
+        #else
         let useInlinePresentation = ProcessInfo.processInfo.arguments.contains("--uitesting-inline-tos")
         let delaySeconds: TimeInterval = useInlinePresentation ? 0.3 : 1.5
+        #endif
         tosLog.notice(
             "[vm] startIfNeededWhenWindowReady — useInlinePresentation=\(useInlinePresentation) delaySeconds=\(delaySeconds)"
         )

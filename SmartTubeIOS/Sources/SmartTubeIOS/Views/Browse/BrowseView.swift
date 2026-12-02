@@ -240,6 +240,21 @@ struct VideoGridSection: View {
                         .onAppear {
                             if video.id == videos.last?.id { loadMore?() }
                         }
+                    #elseif os(macOS)
+                    Button {
+                        onSelect(video)
+                    } label: {
+                        VideoCardView(video: video, compact: true)
+                            .padding(.horizontal)
+                            .padding(.vertical, 6)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("video.card.\(video.id)")
+                    .accessibilityValue(video.isShort ? "short" : "")
+                    .onAppear {
+                        if video.id == videos.last?.id { loadMore?() }
+                    }
                     #else
 
                     VideoCardView(video: video, compact: true)
@@ -296,6 +311,20 @@ struct VideoGridSection: View {
                 columns: videoGridColumns(store.settings, landscape: isLandscapeLayout), spacing: videoGridRowSpacing
             ) {
                 ForEach(videos) { video in
+                    #if os(macOS)
+                    Button {
+                        onSelect(video)
+                    } label: {
+                        VideoCardView(video: video, compact: false)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("video.card.\(video.id)")
+                    .accessibilityValue(video.isShort ? "short" : "")
+                    .onAppear {
+                        if video.id == videos.last?.id { loadMore?() }
+                    }
+                    #else
                     VideoCardView(video: video, compact: false)
                         .accessibilityIdentifier("video.card.\(video.id)")
                         .accessibilityValue(video.isShort ? "short" : "")
@@ -303,6 +332,7 @@ struct VideoGridSection: View {
                         .onAppear {
                             if video.id == videos.last?.id { loadMore?() }
                         }
+                    #endif
                 }
             }
             // Column count now follows isLandscapeLayout (set by a later layout pass than the
@@ -337,6 +367,16 @@ struct VideoRowSection: View {
                     VideoCardView(video: video, compact: false, onSelect: { onSelect(video) })
                         .frame(width: 360)
                         .accessibilityIdentifier("video.card.\(video.id)")
+                    #elseif os(macOS)
+                    Button {
+                        onSelect(video)
+                    } label: {
+                        VideoCardView(video: video, compact: false)
+                            .frame(width: 240)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("video.card.\(video.id)")
                     #else
                     VideoCardView(video: video, compact: false)
                         .frame(width: 220)

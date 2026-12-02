@@ -89,86 +89,84 @@ struct WatchCompactVideoRow: View {
     let onSelect: () -> Void
     let onQueue: (() -> Void)?
 
-    @State private var isHovered = false
     @Environment(SettingsStore.self) private var store
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-            ZStack(alignment: .bottomTrailing) {
-                AsyncImage(url: video.highQualityThumbnailURL ?? video.thumbnailURL) { phase in
-                    if case .success(let img) = phase {
-                        img.resizable().scaledToFill()
-                    } else {
-                        Rectangle().fill(Color.secondary.opacity(0.2))
+            Button(action: onSelect) {
+                HStack(alignment: .top, spacing: 10) {
+                    ZStack(alignment: .bottomTrailing) {
+                        AsyncImage(url: video.highQualityThumbnailURL ?? video.thumbnailURL) { phase in
+                            if case .success(let img) = phase {
+                                img.resizable().scaledToFill()
+                            } else {
+                                Rectangle().fill(Color.secondary.opacity(0.2))
+                            }
+                        }
+                        .frame(width: 148, height: 84)
+                        .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
+
+                        if !store.settings.hideDurationBadge && !video.formattedDuration.isEmpty {
+                            let badgeBg = video.isLive ? Color.red : Color.black.opacity(0.78)
+                            Text(video.isLive ? "LIVE" : video.formattedDuration)
+                                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .background(badgeBg, in: RoundedRectangle(cornerRadius: 4))
+                                .padding(5)
+                        }
                     }
-                }
-                .frame(width: 148, height: 84)
-                .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
 
-                if !store.settings.hideDurationBadge && !video.formattedDuration.isEmpty {
-                    let badgeBg = video.isLive ? Color.red : Color.black.opacity(0.78)
-                    Text(video.isLive ? "LIVE" : video.formattedDuration)
-                        .font(.system(size: 10, weight: .bold, design: .monospaced))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 2)
-                        .background(badgeBg, in: RoundedRectangle(cornerRadius: 4))
-                        .padding(5)
-                }
-            }
-            .contentShape(Rectangle())
-            .onTapGesture(perform: onSelect)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(
+                            (store.settings.deArrowEnabled ? video.deArrowTitle : nil) ?? video.title
+                        )
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                        .foregroundStyle(.primary)
 
-            VStack(alignment: .leading, spacing: 4) {
-                Text(
-                    (store.settings.deArrowEnabled ? video.deArrowTitle : nil) ?? video.title
-                )
-                .font(.subheadline.weight(.semibold))
-                .lineLimit(2)
-                .foregroundStyle(.primary)
+                        if !video.channelTitle.isEmpty {
+                            Text(video.channelTitle)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
 
-                if !video.channelTitle.isEmpty {
-                    Text(video.channelTitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        HStack(spacing: 4) {
+                            if !store.settings.hideViewCountInFeed && !video.formattedViewCount.isEmpty {
+                                Text(video.formattedViewCount)
+                            }
+                            if !store.settings.hidePublishDateInFeed,
+                                let pub = video.publishedTimeText, !pub.isEmpty
+                            {
+                                Text("· \(pub)")
+                            }
+                        }
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
                         .lineLimit(1)
-                }
-
-                HStack(spacing: 4) {
-                    if !store.settings.hideViewCountInFeed && !video.formattedViewCount.isEmpty {
-                        Text(video.formattedViewCount)
                     }
-                    if !store.settings.hidePublishDateInFeed,
-                        let pub = video.publishedTimeText, !pub.isEmpty
-                    {
-                        Text("· \(pub)")
-                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
-                .lineLimit(1)
+                .contentShape(Rectangle())
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
-            .onTapGesture(perform: onSelect)
+            .buttonStyle(.plain)
 
-            if let onQueue, isHovered {
+            if let onQueue {
                 Button(action: onQueue) {
                     Image(systemName: "text.badge.plus")
                         .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
                         .padding(6)
-                        .background(.ultraThinMaterial, in: Circle())
+                        .background(Color.primary.opacity(0.06), in: Circle())
                 }
                 .buttonStyle(.plain)
                 .help("Add to Queue")
             }
         }
         .padding(6)
-        .background(
-            isHovered ? Color.primary.opacity(0.06) : Color.clear,
-            in: RoundedRectangle(cornerRadius: cornerRadius + 2)
-        )
-        .onHover { isHovered = $0 }
     }
 }
 

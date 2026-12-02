@@ -59,7 +59,7 @@ enum MacSettingsCategory: String, CaseIterable, Identifiable {
         case .sponsorBlock: return "shield.lefthalf.filled"
         case .deArrow: return "wand.and.stars"
         case .privacyAndSync: return "lock.shield.fill"
-        case .backupAndReset: return "arrow.up.Arrow.down.square"
+        case .backupAndReset: return "arrow.up.arrow.down.square"
         case .about: return "info.circle.fill"
         }
     }

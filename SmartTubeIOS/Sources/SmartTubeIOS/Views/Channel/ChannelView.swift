@@ -165,6 +165,21 @@ public struct ChannelView: View {
             if compact {
                 LazyVStack(spacing: 0) {
                     ForEach(videos) { video in
+                        #if os(macOS)
+                        Button {
+                            openChannelVideoOnMac(video)
+                        } label: {
+                            VideoCardView(video: video, compact: true)
+                                .padding(.horizontal)
+                                .padding(.vertical, 6)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("video.card.\(video.id)")
+                        .onAppear {
+                            if video.id == vm.videos.last?.id { vm.loadMore() }
+                        }
+                        #else
                         VideoCardView(video: video, compact: true)
                             .padding(.horizontal)
                             .padding(.vertical, 6)
@@ -172,8 +187,6 @@ public struct ChannelView: View {
                             .onTapGesture {
                                 #if os(iOS)
                                 playerRouter.open(video: video, api: api)
-                                #elseif os(macOS)
-                                openChannelVideoOnMac(video)
                                 #else
                                 selectedVideo = video
                                 #endif
@@ -181,6 +194,7 @@ public struct ChannelView: View {
                             .onAppear {
                                 if video.id == vm.videos.last?.id { vm.loadMore() }
                             }
+                        #endif
                         Divider().padding(.horizontal)
                     }
                 }
@@ -215,13 +229,24 @@ public struct ChannelView: View {
                     spacing: videoGridRowSpacing
                 ) {
                     ForEach(videos) { video in
+                        #if os(macOS)
+                        Button {
+                            openChannelVideoOnMac(video)
+                        } label: {
+                            VideoCardView(video: video, compact: false)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("video.card.\(video.id)")
+                        .onAppear {
+                            if video.id == vm.videos.last?.id { vm.loadMore() }
+                        }
+                        #else
                         VideoCardView(video: video, compact: false)
                             .accessibilityIdentifier("video.card.\(video.id)")
                             .onTapGesture {
                                 #if os(iOS)
                                 playerRouter.open(video: video, api: api)
-                                #elseif os(macOS)
-                                openChannelVideoOnMac(video)
                                 #else
                                 selectedVideo = video
                                 #endif
@@ -229,6 +254,7 @@ public struct ChannelView: View {
                             .onAppear {
                                 if video.id == vm.videos.last?.id { vm.loadMore() }
                             }
+                        #endif
                     }
                 }
                 .id(isLandscapeLayout)  // reset on column-count change — see VideoGridSection (#82)

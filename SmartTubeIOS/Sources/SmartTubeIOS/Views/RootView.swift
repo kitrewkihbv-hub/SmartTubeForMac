@@ -386,24 +386,37 @@ struct MainSidebarView: View {
     @Environment(\.innerTubeAPI) private var api
     @Environment(\.colorScheme) private var colorScheme
 
-    @State private var searchVM: SearchViewModel?
+    @State private var searchVM = SearchViewModel()
     @State private var playerCoordinator = MacPlayerCoordinator()
     @State private var selectedDestination: MacSidebarDestination = .home
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var showSidebarAccountPopover = false
 
-    private static let primaryItems: [MacSidebarDestination] = [.home, .subscriptions, .library]
+    private static let browseItems: [MacSidebarDestination] = [
+        .home, .subscriptions, .library, .search,
+    ]
+
+    private var sidebarSelectionBinding: Binding<MacSidebarDestination?> {
+        Binding(
+            get: {
+                playerCoordinator.presentation == .watchPage ? nil : selectedDestination
+            },
+            set: { newValue in
+                guard let newValue else { return }
+                selectSidebarDestination(newValue)
+            }
+        )
+    }
 
     var body: some View {
-        let resolvedSearchVM = searchVM ?? SearchViewModel(api: api)
         NavigationSplitView(columnVisibility: $columnVisibility) {
             modernSidebar
-                .navigationSplitViewColumnWidth(min: 196, ideal: 216, max: 248)
+                .navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 256)
         } detail: {
             VStack(spacing: 0) {
                 if !playerCoordinator.isFullWindowCinema {
                     MacTopSearchBarView(
-                        searchVM: resolvedSearchVM,
+                        searchVM: searchVM,
                         coordinator: playerCoordinator,
                         selectedDestination: Binding(
                             get: { selectedDestination },
@@ -434,9 +447,7 @@ struct MainSidebarView: View {
                                 }
                             )
                         } else {
-                            NavigationStack {
-                                destinationView(for: selectedDestination)
-                            }
+                            destinationContainer(for: selectedDestination)
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -450,13 +461,8 @@ struct MainSidebarView: View {
                 }
             }
         }
-        .environment(resolvedSearchVM)
+        .environment(searchVM)
         .environment(playerCoordinator)
-        .onAppear {
-            if searchVM == nil {
-                searchVM = resolvedSearchVM
-            }
-        }
         .onChange(of: browseVM.deepLinkedVideo) { _, video in
             guard let video else { return }
             playerCoordinator.open(
@@ -476,9 +482,9 @@ struct MainSidebarView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .smartTubeOpenSearch)) { note in
             guard let query = note.userInfo?["query"] as? String else { return }
-            resolvedSearchVM.query = query
+            searchVM.query = query
             selectSidebarDestination(.search)
-            resolvedSearchVM.search()
+            searchVM.search()
         }
         .onReceive(NotificationCenter.default.publisher(for: .smartTubeOpenSection)) { note in
             guard let raw = note.userInfo?["section"] as? String else { return }
@@ -490,173 +496,112 @@ struct MainSidebarView: View {
         }
     }
 
-    // MARK: - Simplistic Modern Sidebar
+    // MARK: - Native macOS Sidebar with Pinned Account Footer
 
     private var modernSidebar: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            // Minimalist App Brand Header
-            HStack(spacing: 10) {
-                RoundedRectangle(cornerRadius: 8)
-                    .fill(store.settings.resolvedAccentColor.gradient)
-                    .frame(width: 28, height: 28)
-                    .overlay(
-                        Image(systemName: "play.fill")
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(.white)
-                    )
-                Text("SmartTube")
-                    .font(.headline.weight(.bold))
-                Spacer()
-            }
-            .padding(.horizontal, 14)
-            .padding(.top, 12)
-            .padding(.bottom, 10)
-
-            // Primary Clean Navigation Rows
-            VStack(spacing: 4) {
-                ForEach(Self.primaryItems) { item in
-                    sidebarRow(for: item)
-                }
-                if selectedDestination == .search {
-                    sidebarRow(for: .search)
+        List(selection: sidebarSelectionBinding) {
+            Section("Browse") {
+                ForEach(Self.browseItems) { item in
+                    Label(item.title, systemImage: selectedDestination == item ? item.activeIcon : item.icon)
+                        .tag(item)
+                        .accessibilityIdentifier("sidebar.\(item.rawValue)")
                 }
             }
-            .padding(.horizontal, 10)
 
-            // Active Now Playing Pill when video is loaded
+            Section("Customize") {
+                Label(
+                    MacSidebarDestination.settings.title,
+                    systemImage: selectedDestination == .settings
+                        ? MacSidebarDestination.settings.activeIcon
+                        : MacSidebarDestination.settings.icon
+                )
+                .tag(MacSidebarDestination.settings)
+                .accessibilityIdentifier("sidebar.settings")
+            }
+
             if playerCoordinator.currentVideo != nil {
-                Divider()
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 6)
-
-                Button {
-                    playerCoordinator.expandToWatchPage()
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: playerCoordinator.isPiPActive ? "pip.fill" : "play.tv.fill")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(store.settings.resolvedAccentColor)
-                            .frame(width: 22)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("Now Watching")
-                                .font(.caption2.weight(.bold))
+                Section("Now Playing") {
+                    Button {
+                        playerCoordinator.expandToWatchPage()
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: playerCoordinator.isPiPActive ? "pip.fill" : "play.tv.fill")
                                 .foregroundStyle(store.settings.resolvedAccentColor)
                             Text(playerCoordinator.displayTitle)
                                 .font(.caption.weight(.medium))
-                                .foregroundStyle(.primary)
                                 .lineLimit(1)
                         }
-                        Spacer(minLength: 0)
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(
-                        playerCoordinator.presentation == .watchPage
-                            ? store.settings.resolvedAccentColor.opacity(0.14)
-                            : Color.primary.opacity(0.05),
-                        in: RoundedRectangle(cornerRadius: 10)
-                    )
-                }
-                .buttonStyle(.plain)
-                .padding(.horizontal, 10)
-            }
-
-            Spacer()
-
-            Divider()
-                .padding(.horizontal, 14)
-
-            // Bottom Utility Group: Settings + Quick Multi-Account Switcher
-            VStack(spacing: 6) {
-                sidebarRow(for: .settings)
-
-                Button {
-                    showSidebarAccountPopover.toggle()
-                } label: {
-                    HStack(spacing: 10) {
-                        AsyncImage(url: auth.accountAvatarURL) { phase in
-                            if case .success(let img) = phase {
-                                img.resizable().scaledToFill()
-                            } else {
-                                Circle()
-                                    .fill(store.settings.resolvedAccentColor.opacity(0.2))
-                                    .overlay(
-                                        Image(systemName: "person.fill")
-                                            .font(.caption.weight(.bold))
-                                            .foregroundStyle(store.settings.resolvedAccentColor)
-                                    )
-                            }
-                        }
-                        .frame(width: 28, height: 28)
-                        .clipShape(Circle())
-
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(
-                                auth.isSignedIn
-                                    ? (auth.activeChannel?.name ?? auth.accountName ?? "Account")
-                                    : "Guest Mode"
-                            )
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-
-                            Text(
-                                auth.savedAccounts.count > 1
-                                    ? "\(auth.savedAccounts.count) accounts · Switch"
-                                    : (auth.isSignedIn ? "Switch / Add account" : "Sign in with Google")
-                            )
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                        }
-                        Spacer(minLength: 0)
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.tertiary)
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-                    .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .popover(isPresented: $showSidebarAccountPopover, arrowEdge: .trailing) {
-                    AccountSwitcherPopoverView()
+                    .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.bottom, 12)
         }
-        .background(store.settings.surfaceBackground(for: colorScheme))
+        .listStyle(.sidebar)
+        .navigationTitle("SmartTube")
+        .safeAreaInset(edge: .bottom) {
+            sidebarAccountFooter
+        }
     }
 
-    private func sidebarRow(for item: MacSidebarDestination) -> some View {
-        let isSelected = playerCoordinator.presentation != .watchPage && selectedDestination == item
-        return Button {
-            selectSidebarDestination(item)
-        } label: {
-            HStack(spacing: 11) {
-                Image(systemName: isSelected ? item.activeIcon : item.icon)
-                    .font(.system(size: 14, weight: isSelected ? .semibold : .regular))
-                    .foregroundStyle(isSelected ? store.settings.resolvedAccentColor : .secondary)
-                    .frame(width: 20)
+    private var sidebarAccountFooter: some View {
+        VStack(spacing: 8) {
+            Divider()
+            Button {
+                showSidebarAccountPopover.toggle()
+            } label: {
+                HStack(spacing: 10) {
+                    AsyncImage(url: auth.accountAvatarURL) { phase in
+                        if case .success(let img) = phase {
+                            img.resizable().scaledToFill()
+                        } else {
+                            Circle()
+                                .fill(store.settings.resolvedAccentColor.opacity(0.2))
+                                .overlay(
+                                    Image(systemName: "person.fill")
+                                        .font(.caption.weight(.bold))
+                                        .foregroundStyle(store.settings.resolvedAccentColor)
+                                )
+                        }
+                    }
+                    .frame(width: 28, height: 28)
+                    .clipShape(Circle())
 
-                Text(item.title)
-                    .font(.subheadline.weight(isSelected ? .semibold : .medium))
-                    .foregroundStyle(isSelected ? .primary : .secondary)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(
+                            auth.isSignedIn
+                                ? (auth.activeChannel?.name ?? auth.accountName ?? "Account")
+                                : "Guest Mode"
+                        )
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
 
-                Spacer()
+                        Text(
+                            auth.savedAccounts.count > 1
+                                ? "\(auth.savedAccounts.count) accounts · Switch"
+                                : (auth.isSignedIn ? "Switch / Add account" : "Sign in with Google")
+                        )
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(
-                isSelected ? store.settings.resolvedAccentColor.opacity(0.13) : Color.clear,
-                in: RoundedRectangle(cornerRadius: 9)
-            )
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .padding(.horizontal, 10)
+            .padding(.bottom, 10)
+            .popover(isPresented: $showSidebarAccountPopover, arrowEdge: .trailing) {
+                AccountSwitcherPopoverView()
+            }
         }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("sidebar.\(item.rawValue)")
     }
 
     private func selectSidebarDestination(_ destination: MacSidebarDestination) {
@@ -664,38 +609,34 @@ struct MainSidebarView: View {
             playerCoordinator.minimizeOrNavigateAway(settings: store.settings)
         }
         selectedDestination = destination
-        if destination == .subscriptions {
-            Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(40))
-                NotificationCenter.default.post(
-                    name: .smartTubeOpenSection,
-                    object: nil,
-                    userInfo: ["section": BrowseSection.SectionType.subscriptions.rawValue]
-                )
-            }
-        } else if destination == .home {
-            Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(40))
-                NotificationCenter.default.post(
-                    name: .smartTubeOpenSection,
-                    object: nil,
-                    userInfo: ["section": BrowseSection.SectionType.home.rawValue]
-                )
-            }
-        }
     }
 
     @ViewBuilder
-    private func destinationView(for destination: MacSidebarDestination) -> some View {
+    private func destinationContainer(for destination: MacSidebarDestination) -> some View {
         switch destination {
-        case .home, .subscriptions:
-            HomeView(api: api)
+        case .home:
+            NavigationStack {
+                HomeView(api: api, initialSectionType: .home)
+            }
+            .id(MacSidebarDestination.home)
+        case .subscriptions:
+            NavigationStack {
+                HomeView(api: api, initialSectionType: .subscriptions)
+            }
+            .id(MacSidebarDestination.subscriptions)
         case .library:
-            LibraryView()
+            NavigationStack {
+                LibraryView()
+            }
+            .id(MacSidebarDestination.library)
         case .search:
-            SearchView()
+            NavigationStack {
+                SearchView()
+            }
+            .id(MacSidebarDestination.search)
         case .settings:
             SettingsView()
+                .id(MacSidebarDestination.settings)
         }
     }
 }

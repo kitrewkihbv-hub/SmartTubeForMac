@@ -40,7 +40,6 @@ public struct VideoCardView: View {
     @Environment(PlayerRouter.self) private var playerRouter
     #elseif os(macOS)
     @Environment(MacPlayerCoordinator.self) private var macPlayerCoordinator: MacPlayerCoordinator?
-    @State private var isHoveringCard = false
     #endif
     @State private var localProgress: Double?
     @State private var watchLaterAlert: DownloadAlertItem?
@@ -162,7 +161,7 @@ public struct VideoCardView: View {
         }
         .contextMenu {
             #if os(macOS)
-            if let macPlayerCoordinator, store.settings.pipEnabled {
+            if let macPlayerCoordinator {
                 Button {
                     macPlayerCoordinator.open(
                         video: video,
@@ -171,12 +170,25 @@ public struct VideoCardView: View {
                         authToken: authService.accessToken,
                         sapisid: authService.sapisid
                     )
-                    if !macPlayerCoordinator.isPiPActive {
-                        macPlayerCoordinator.togglePiP()
-                    }
-                    macPlayerCoordinator.minimizeOrNavigateAway(settings: store.settings)
                 } label: {
-                    Label("Play in Picture-in-Picture", systemImage: "pip.enter")
+                    Label("Play Video", systemImage: "play.fill")
+                }
+                if store.settings.pipEnabled {
+                    Button {
+                        macPlayerCoordinator.open(
+                            video: video,
+                            api: api,
+                            settings: store.settings,
+                            authToken: authService.accessToken,
+                            sapisid: authService.sapisid
+                        )
+                        if !macPlayerCoordinator.isPiPActive {
+                            macPlayerCoordinator.togglePiP()
+                        }
+                        macPlayerCoordinator.minimizeOrNavigateAway(settings: store.settings)
+                    } label: {
+                        Label("Play in Picture-in-Picture", systemImage: "pip.enter")
+                    }
                 }
             }
             #endif
@@ -472,15 +484,7 @@ public struct VideoCardView: View {
                     if video.isLive { liveBadge }
                 }
                 .overlay(alignment: .topTrailing) {
-                    #if os(macOS)
-                    if isHoveringCard && store.settings.showQuickActionsOnHover {
-                        macHoverQuickActionsOverlay
-                    } else if WatchLaterMembershipStore.shared.contains(video.id) {
-                        watchLaterSavedBadge
-                    }
-                    #else
                     if WatchLaterMembershipStore.shared.contains(video.id) { watchLaterSavedBadge }
-                    #endif
                 }
 
             HStack(alignment: .top, spacing: 10) {
@@ -503,6 +507,13 @@ public struct VideoCardView: View {
                         .font(.subheadline.weight(.medium))
                         .lineLimit(2, reservesSpace: true)
                         .accessibilityIdentifier("video.card.title")
+                    #if os(macOS)
+                    Text(video.channelTitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .accessibilityIdentifier("video.card.channelName")
+                    #else
                     Text(video.channelTitle)
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -516,6 +527,7 @@ public struct VideoCardView: View {
                             )
                         }
                         .accessibilityIdentifier("video.card.channelName")
+                    #endif
                     if !store.settings.hideViewCountInFeed {
                         HStack(spacing: 4) {
                             let vc = video.formattedViewCount
@@ -528,11 +540,6 @@ public struct VideoCardView: View {
             }
             .padding(.horizontal, 2)
         }
-        #if os(macOS)
-        .scaleEffect(isHoveringCard && store.settings.cardHoverEffectsEnabled ? 1.012 : 1.0)
-        .animation(.easeOut(duration: 0.14), value: isHoveringCard)
-        .onHover { isHoveringCard = $0 }
-        #endif
         // #153: without an explicit content shape, SwiftUI's default hit-test area for this
         // compound view can leave gaps (the VStack spacing, padding) untappable — invisible on
         // iOS/tvOS where touches are more forgiving, but very noticeable with a precise mouse
@@ -540,49 +547,6 @@ public struct VideoCardView: View {
         // externally, so it needs this view's own hit-test region to cover its full frame.
         .contentShape(Rectangle())
     }
-
-    #if os(macOS)
-    private var macHoverQuickActionsOverlay: some View {
-        HStack(spacing: 5) {
-            Button {
-                Task { await CurrentQueueStore.shared.append(video) }
-            } label: {
-                Image(systemName: "text.badge.plus")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 26, height: 26)
-                    .background(.black.opacity(0.78), in: Circle())
-            }
-            .buttonStyle(.plain)
-            .help("Add to Queue")
-
-            if store.settings.pipEnabled, let macPlayerCoordinator {
-                Button {
-                    macPlayerCoordinator.open(
-                        video: video,
-                        api: api,
-                        settings: store.settings,
-                        authToken: authService.accessToken,
-                        sapisid: authService.sapisid
-                    )
-                    if !macPlayerCoordinator.isPiPActive {
-                        macPlayerCoordinator.togglePiP()
-                    }
-                    macPlayerCoordinator.minimizeOrNavigateAway(settings: store.settings)
-                } label: {
-                    Image(systemName: "pip.enter")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 26, height: 26)
-                        .background(.black.opacity(0.78), in: Circle())
-                }
-                .buttonStyle(.plain)
-                .help("Open in Picture-in-Picture")
-            }
-        }
-        .padding(6)
-    }
-    #endif
 
     // MARK: Compact (list) layout
 
@@ -611,6 +575,12 @@ public struct VideoCardView: View {
                     .font(.subheadline)
                     .lineLimit(2)
                     .accessibilityIdentifier("video.card.title")
+                #if os(macOS)
+                Text(video.channelTitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("video.card.channelName")
+                #else
                 Text(video.channelTitle)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -623,6 +593,7 @@ public struct VideoCardView: View {
                         )
                     }
                     .accessibilityIdentifier("video.card.channelName")
+                #endif
                 let vc = video.formattedViewCount
                 if !vc.isEmpty {
                     Text(vc)

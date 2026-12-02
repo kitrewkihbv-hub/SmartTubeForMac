@@ -976,32 +976,51 @@ public struct TOSPlayerView: View {
 /// so SwiftUI can host it. The view model owns the WKWebView instance;
 /// this representable just displays it.
 #if os(macOS)
-struct YouTubeWebPlayerView: NSViewRepresentable {
-    let webView: WKWebView
-    var reattachToken: Int = 0
-    var onWindowReady: (() -> Void)? = nil
+final class WebPlayerHostNSView: NSView {
+    var onWindowReady: (() -> Void)?
 
-    func makeNSView(context: Context) -> NSView {
-        let container = NSView()
-        container.wantsLayer = true
-        container.layer?.backgroundColor = NSColor.black.cgColor
-        attach(to: container)
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil else { return }
         if let callback = onWindowReady {
             Task { @MainActor in
                 callback()
             }
         }
+    }
+}
+
+struct YouTubeWebPlayerView: NSViewRepresentable {
+    let webView: WKWebView
+    var reattachToken: Int = 0
+    var onWindowReady: (() -> Void)? = nil
+
+    func makeNSView(context: Context) -> WebPlayerHostNSView {
+        let container = WebPlayerHostNSView()
+        container.wantsLayer = true
+        container.layer?.backgroundColor = NSColor.black.cgColor
+        container.onWindowReady = onWindowReady
+        attach(to: container)
         return container
     }
 
-    func updateNSView(_ nsView: NSView, context: Context) {
+    func updateNSView(_ nsView: WebPlayerHostNSView, context: Context) {
         _ = reattachToken
+        nsView.onWindowReady = onWindowReady
         if webView.superview !== nsView {
             attach(to: nsView)
+            if nsView.window != nil, let callback = onWindowReady {
+                Task { @MainActor in
+                    callback()
+                }
+            }
         }
     }
 
     private func attach(to container: NSView) {
+        for sub in container.subviews where sub !== webView {
+            sub.removeFromSuperview()
+        }
         webView.removeFromSuperview()
         webView.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(webView)

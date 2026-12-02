@@ -25,7 +25,8 @@ public struct HomeView: View {
     #endif
 
     // "Home" is always first; its type is .home.
-    @State private var selectedSection: BrowseSection = BrowseSection.allSections[0]
+    private let preferredInitialSectionType: BrowseSection.SectionType?
+    @State private var selectedSection: BrowseSection
     @State private var selectedVideo: Video?
     @State private var selectedPlaylist: Video?
     @State private var shortsPresentation: ShortsPresentation?
@@ -64,13 +65,32 @@ public struct HomeView: View {
         {
             all.insert(BrowseSection(type: .recommended), at: homeIdx + 1)
         }
+        if let preferredInitialSectionType,
+            !all.contains(where: { $0.type == preferredInitialSectionType })
+        {
+            let target =
+                BrowseSection.allSections.first { $0.type == preferredInitialSectionType }
+                ?? BrowseSection(
+                    id: preferredInitialSectionType.rawValue,
+                    title: preferredInitialSectionType.defaultTitle,
+                    type: preferredInitialSectionType
+                )
+            all.append(target)
+        }
         if store.settings.hideShorts {
             return all.filter { $0.type != .shorts }
         }
         return all
     }
 
-    public init(api: InnerTubeAPI) {
+    public init(api: InnerTubeAPI, initialSectionType: BrowseSection.SectionType? = nil) {
+        self.preferredInitialSectionType = initialSectionType
+        let initial =
+            initialSectionType.map { type in
+                BrowseSection.allSections.first { $0.type == type }
+                    ?? BrowseSection(id: type.rawValue, title: type.defaultTitle, type: type)
+            } ?? BrowseSection.allSections[0]
+        _selectedSection = State(initialValue: initial)
         _homeVM = State(initialValue: HomeViewModel(api: api))
         _sectionVM = State(initialValue: BrowseViewModel(api: api))
     }

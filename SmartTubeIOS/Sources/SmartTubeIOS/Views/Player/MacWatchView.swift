@@ -275,8 +275,18 @@ struct MacWatchView: View {
                 } else if coordinator.isUsingTOSPlayer, let tosVM = coordinator.tosVM {
                     YouTubeWebPlayerView(
                         webView: tosVM.webView,
-                        reattachToken: coordinator.webViewReattachToken
+                        reattachToken: coordinator.webViewReattachToken,
+                        onWindowReady: { [weak tosVM] in
+                            tosVM?.startIfNeededWhenWindowReady()
+                        }
                     )
+                    .id(tosVM.videoId)
+                    if !tosVM.isReady && tosVM.embedError == nil {
+                        ProgressView()
+                            .controlSize(.large)
+                            .tint(.white)
+                            .allowsHitTesting(false)
+                    }
                     if let seg = tosVM.currentToastSegment {
                         sponsorToastButton(
                             title: "Skip \(seg.category.displayName)",
@@ -296,6 +306,12 @@ struct MacWatchView: View {
                     }
                 } else if let avVM = coordinator.avVM {
                     VideoPlayer(player: avVM.player)
+                    if avVM.isLoading {
+                        ProgressView()
+                            .controlSize(.large)
+                            .tint(.white)
+                            .allowsHitTesting(false)
+                    }
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
@@ -304,6 +320,11 @@ struct MacWatchView: View {
                     .strokeBorder(.white.opacity(cornerRadius > 0 ? 0.10 : 0), lineWidth: 1)
             )
             .shadow(color: .black.opacity(0.28), radius: 18, y: 8)
+            .onChange(of: coordinator.tosVM?.embedError != nil) { _, hasEmbedError in
+                if hasEmbedError {
+                    coordinator.fallbackToStandardEngineIfNeeded()
+                }
+            }
         }
     }
 
