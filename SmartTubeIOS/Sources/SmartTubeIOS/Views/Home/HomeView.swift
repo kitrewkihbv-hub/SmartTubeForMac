@@ -457,14 +457,21 @@ public struct HomeView: View {
         // collapses to zero height — grid items become invisible and non-tappable
         // because LazyVStack never provides a measured height to LazyVGrid.
         // Row groups are few (typically ≤15 carousels) so eager rendering is fine.
-        let gridVideos = sectionVM.videoGroups.filter { $0.layout != .row }
+        let rawGridVideos: [Video] = sectionVM.videoGroups
+            .filter { $0.layout != .row }
             .flatMap(\.videos)
-            .filter { !applyHideShorts || !$0.isShort }
-            .filter { !hideLiveShorts || !($0.isLive && $0.isShort) }
-            .filter { !hideVideoPremieres || !$0.isUpcoming }
-            .filter { !applyHideWatched || !$0.isWatched(threshold: hideWatchedThreshold) }
-            .filter { channelFilter == nil || $0.channelId == channelFilter }
-            .filter { isShorts || !$0.isShort }
+        let gridVideos: [Video] = rawGridVideos.filter { video in
+            if applyHideShorts && video.isShort { return false }
+            if hideLiveShorts && video.isLive && video.isShort { return false }
+            if hideVideoPremieres && video.isUpcoming { return false }
+            if applyHideWatched && video.isWatched(threshold: hideWatchedThreshold) { return false }
+            if let channelFilter, video.channelId != channelFilter { return false }
+            if !isShorts && video.isShort { return false }
+            if store.settings.hideMixesAndPlaylists && video.playlistId != nil && !isSubscriptions {
+                return false
+            }
+            return true
+        }
 
         // #62: distinct (channelId, channelTitle) pairs across the currently loaded
         // Subscriptions videos, for the channel-filter menu. Derived client-side from

@@ -55,10 +55,9 @@ struct MorpheOverhaulTests {
     @Test("SavedAccount Codable preserves credentials and Brand channels")
     func savedAccountCodableRoundTrip() throws {
         let channel = YouTubeChannel(
-            pageId: "10987654321",
             name: "Morphe Tech",
-            handle: "@morphetech",
-            avatarURL: URL(string: "https://example.com/avatar.jpg")
+            avatarURL: URL(string: "https://example.com/avatar.jpg"),
+            pageId: "10987654321"
         )
         let account = SavedAccount(
             id: "gaia:12345",
@@ -83,7 +82,7 @@ struct MorpheOverhaulTests {
         #expect(decoded[0].displayName == "Morphe Tech")
         #expect(decoded[0].refreshToken == "1//refresh")
         #expect(decoded[0].activePageId == "10987654321")
-        #expect(decoded[0].channels.first?.handle == "@morphetech")
+        #expect(decoded[0].channels.first?.name == "Morphe Tech")
     }
 
     @Test("Hex color parser supports 6-digit and 3-digit hex strings")

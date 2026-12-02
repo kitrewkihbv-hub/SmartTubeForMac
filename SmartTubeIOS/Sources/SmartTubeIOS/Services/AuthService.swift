@@ -90,7 +90,7 @@ public final class AuthService {
     // sign-in fails entirely. Removed. The Multilogin path remains blocked.
     var scope =
         "openid http://gdata.youtube.com https://www.googleapis.com/auth/youtube-paid-content https://www.googleapis.com/auth/youtube"
-    private var tokenRefreshTask: Task<Void, Never>?
+    var tokenRefreshTask: Task<Void, Never>?
 
     // State persisted across foreground/background transitions so that the
     // poll loop can be restarted without re-requesting a device code.
