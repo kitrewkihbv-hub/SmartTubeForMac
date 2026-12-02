@@ -33,18 +33,12 @@ if ! command -v xcodegen >/dev/null 2>&1; then
     fi
 fi
 
-# Detect Xcode major version: upstream InnerTubeAPI+VideoRenderers relies on Xcode 26's
-# Swift 6.2 region-based isolation; on Xcode 16 (Swift 6.0/6.1), stage a clean copy of
-# SmartTubeIOS in Swift 5 language mode so strict-concurrency false positives don't abort.
-XCODE_MAJOR="$(xcodebuild -version | awk '/Xcode/ { split($2, v, "."); print v[1]; exit }')"
-PACKAGE_DIR="$ROOT_DIR/SmartTubeIOS"
-HOST_SWIFT_VERSION="6.0"
-
-if [[ "${XCODE_MAJOR:-16}" -lt 26 ]]; then
-    echo "==> Xcode ${XCODE_MAJOR} detected (< 26); staging SmartTubeIOS with Swift 5 concurrency compatibility..."
-    PACKAGE_DIR="$WORK_DIR/SmartTubeIOS"
-    rsync -a --exclude '.build' "$ROOT_DIR/SmartTubeIOS/" "$PACKAGE_DIR/"
-    python3 - <<PY
+# Stage SmartTubeIOS in Swift 5 language mode for release packaging so older Xcode 16 /
+# early Xcode 26 toolchains don't trip on upstream [String: Any] region-isolation checks.
+echo "==> Staging SmartTubeIOS with release Swift concurrency compatibility..."
+PACKAGE_DIR="$WORK_DIR/SmartTubeIOS"
+rsync -a --exclude '.build' "$ROOT_DIR/SmartTubeIOS/" "$PACKAGE_DIR/"
+python3 - <<PY
 p = "$PACKAGE_DIR/Package.swift"
 with open(p, "r") as f:
     s = f.read()
@@ -52,8 +46,7 @@ s = s.replace(".swiftLanguageMode(.v6)", ".swiftLanguageMode(.v5)")
 with open(p, "w") as f:
     f.write(s)
 PY
-    HOST_SWIFT_VERSION="5.0"
-fi
+HOST_SWIFT_VERSION="5.0"
 
 echo "==> Generating dedicated macOS application project (SmartTube.app)..."
 MAC_STAGE="$WORK_DIR/MacApp"
