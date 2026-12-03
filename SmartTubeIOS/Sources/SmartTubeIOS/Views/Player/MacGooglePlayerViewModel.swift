@@ -1320,7 +1320,7 @@ public final class MacGooglePlayerViewModel {
 
             // Ensure subtitles / caption tracks are available even if JS-less clients omitted them
             if self.captions.availableCaptions.isEmpty {
-                if let webInfo = try? await self.api.fetchPlayerInfoWeb(videoId: videoId),
+                if let webInfo = try? await self.api.fetchPlayerInfoWebSafari(videoId: videoId),
                     !Task.isCancelled,
                     !webInfo.captionTracks.isEmpty
                 {

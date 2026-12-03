@@ -249,17 +249,17 @@ final class YTHLSProxyLoader: NSObject, AVAssetResourceLoaderDelegate, @unchecke
         // fake segments → CoreMediaErrorDomain -12642. Skip synthesis for any master manifest.
         let isMasterManifest = text.contains("#EXT-X-STREAM-INF") || text.contains("#EXT-X-MEDIA:")
         if isMasterManifest,
-            (minimumVideoHeight != nil || maximumVideoHeight != nil || requiredVideoCodec != nil)
+            (self.minimumVideoHeight != nil || self.maximumVideoHeight != nil || self.requiredVideoCodec != nil)
         {
-            let capH = maximumVideoHeight ?? 4320
+            let capH = self.maximumVideoHeight ?? 4320
             text = filterHLSMasterManifest(
                 text,
-                minimumHeight: minimumVideoHeight,
+                minimumHeight: self.minimumVideoHeight,
                 maximumHeight: capH,
-                requiredVideoCodec: requiredVideoCodec
+                requiredVideoCodec: self.requiredVideoCodec
             )
             proxyLog.notice(
-                "[HLSProxy] filtered master codec=\(requiredVideoCodec ?? "any", privacy: .public) min=\(minimumVideoHeight ?? 0, privacy: .public)p max=\(capH, privacy: .public)p"
+                "[HLSProxy] filtered master codec=\(self.requiredVideoCodec ?? "any", privacy: .public) min=\(self.minimumVideoHeight ?? 0, privacy: .public)p max=\(capH, privacy: .public)p"
             )
         }
         if !text.contains("#EXTINF") && !isMasterManifest {
