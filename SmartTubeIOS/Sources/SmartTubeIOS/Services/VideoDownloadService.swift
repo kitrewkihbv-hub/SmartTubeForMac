@@ -43,13 +43,15 @@ public final class VideoDownloadService {
         }
     }
 
+    public static let shared = VideoDownloadService()
+
     public private(set) var state: DownloadState = .idle
     public private(set) var activeVideoId: String?
     public private(set) var activeVideoTitle: String?
 
     // MARK: - Private
 
-    private let api: InnerTubeAPI
+    private var api: InnerTubeAPI
     private var downloadTask: Task<Void, Never>?
 
     #if os(iOS)
@@ -85,6 +87,10 @@ public final class VideoDownloadService {
     // MARK: - Init
 
     public init(api: InnerTubeAPI = InnerTubeAPI()) {
+        self.api = api
+    }
+
+    public func configureAPI(_ api: InnerTubeAPI) {
         self.api = api
     }
 

@@ -81,13 +81,14 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.void.smarttube.app
         PRODUCT_NAME: SmartTube
-        MARKETING_VERSION: "5.1"
-        CURRENT_PROJECT_VERSION: "24"
+        MARKETING_VERSION: "6.0"
+        CURRENT_PROJECT_VERSION: "26"
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: Info.plist
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         SWIFT_VERSION: "$HOST_SWIFT_VERSION"
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "ENABLE_DOWNLOADS \$(inherited)"
         ENABLE_HARDENED_RUNTIME: NO
     dependencies:
       - package: SmartTubeIOS

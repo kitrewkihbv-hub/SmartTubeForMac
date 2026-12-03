@@ -18,7 +18,8 @@ struct MacWatchView: View {
     @Environment(\.innerTubeAPI) var api
     @Environment(\.colorScheme) var colorScheme
     #if ENABLE_DOWNLOADS
-    @Environment(VideoDownloadService.self) var downloadService
+    @Environment(VideoDownloadService.self) private var envDownloadService: VideoDownloadService?
+    var downloadService: VideoDownloadService { envDownloadService ?? .shared }
     #endif
 
     @State var isDescriptionExpanded = false

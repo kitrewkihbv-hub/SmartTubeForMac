@@ -17,7 +17,8 @@ public struct RootView: View {
     /// Shared download service — observed here so the completion alert is shown
     /// at a stable level unaffected by context menu dismiss animations on cards.
     #if ENABLE_DOWNLOADS
-    @Environment(VideoDownloadService.self) private var cardDownloadService
+    @Environment(VideoDownloadService.self) private var envCardDownloadService: VideoDownloadService?
+    private var cardDownloadService: VideoDownloadService { envCardDownloadService ?? .shared }
     #endif
     @State private var cardDownloadAlertItem: DownloadAlertItem?
     @State private var isLandscapeLayout = false
@@ -393,7 +394,8 @@ struct MainSidebarView: View {
     @Environment(\.innerTubeAPI) private var api
     @Environment(\.colorScheme) private var colorScheme
     #if ENABLE_DOWNLOADS
-    @Environment(VideoDownloadService.self) private var downloadService
+    @Environment(VideoDownloadService.self) private var envDownloadService: VideoDownloadService?
+    private var downloadService: VideoDownloadService { envDownloadService ?? .shared }
     #endif
 
     @State private var searchVM = SearchViewModel()
@@ -547,8 +549,9 @@ struct MainSidebarView: View {
         #if ENABLE_DOWNLOADS
         .environment(DownloadStore.shared)
         .onAppear {
-            playerCoordinator.onDownloadRequested = { [downloadService] video in
-                downloadService.download(video: video)
+            let dlService = downloadService
+            playerCoordinator.onDownloadRequested = { video in
+                dlService.download(video: video)
             }
         }
         #endif

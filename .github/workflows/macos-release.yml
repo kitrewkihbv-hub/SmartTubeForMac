@@ -41,6 +41,22 @@ jobs:
           SMARTTUBE_DERIVED_DATA: ${{ runner.os == 'macOS' && '~/SmartTubeDerivedData' || '' }}
         run: SMARTTUBE_DERIVED_DATA="$HOME/SmartTubeDerivedData" ./scripts/build-macos-release.sh
 
+      - name: Smoke-test SmartTube.app startup on macOS
+        run: |
+          SMOKE_DIR="$(mktemp -d /tmp/smarttube-smoke.XXXXXX)"
+          ditto -x -k releases/SmartTube-macOS.app.zip "$SMOKE_DIR"
+          "$SMOKE_DIR/SmartTube.app/Contents/MacOS/SmartTube" &
+          APP_PID=$!
+          sleep 5
+          if ! kill -0 "$APP_PID" 2>/dev/null; then
+            echo "ERROR: SmartTube.app crashed during launch smoke test!" >&2
+            rm -rf "$SMOKE_DIR"
+            exit 1
+          fi
+          echo "Smoke test passed: SmartTube.app (PID $APP_PID) launched cleanly and stayed alive for 5s."
+          kill "$APP_PID" 2>/dev/null || true
+          rm -rf "$SMOKE_DIR"
+
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -55,9 +71,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v5.9-morphe-macos"
-          TITLE="SmartTube for macOS v5.9 — Offline Video Downloads Tab & Fast Google HTML5 Direct Player"
-          NOTES=$'### SmartTube for macOS v5.9\n\n#### What’s New in v5.9\n- **Downloads Tab & 100% Offline Video Playback:**\n  - Restored the **Downloads** tab directly in the macOS sidebar (with live active download progress, total storage badge, search, sort, **Import Local MP4…**, **Show in Finder**, and **Save MP4 Copy As…**).\n  - Added a 1-click **Download** button on the Watch Page action bar, right-click **Download for Offline** on Video & Shorts cards, and **⋮ → Download** inside the Google Player.\n  - Downloads crisp **HD MP4** files directly to `~/Documents/SmartTubeDownloads` and plays them offline in **< 50ms** with zero internet required.\n- **Fast Google HTML5 Direct Player (Replaces Slow AVPlayer):**\n  - Replaced the slow `AVPlayer` direct pipeline with SmartTube’s **Google HTML5 Direct Player (`Google Player (Direct — Ad-Free)`)** modeled directly on Google Chrome’s clean HTML5 `<video>` player (`▶ 0:00 / 0:19`, volume slider, fullscreen, crisp bottom progress bar, and **`⋮` menu** for Download, Playback Speed, Quality up to 1080p HD, Picture-in-Picture, and **Open in Google Chrome**).\n  - Starts online direct streams in **~300ms** via a local `127.0.0.1` HTTP byte-range stream proxy with instant timeline scrubbing, SponsorBlock skip, and seamless Theater / Fullscreen / Movable Mini-Player / Movable & Resizable App PiP transitions.\n\n#### Install\n- **`SmartTube-macOS.app.zip`** — Unzip and drag `SmartTube.app` into `/Applications` (choose **Replace**).\n- **`SmartTube-macOS.dmg`** — Open the disk image and drag `SmartTube` onto `Applications` (choose **Replace**).\n\n> **First Launch Tip:** After replacing `/Applications/SmartTube.app`, run once if Gatekeeper prompts:\n> ```bash\n> xattr -cr /Applications/SmartTube.app\n> ```'
+          TAG="v6.0-morphe-macos"
+          TITLE="SmartTube for macOS v6.0 — Launch Crash Fix + Offline Downloads Tab & Fast Google HTML5 Direct Player"
+          NOTES=$'### SmartTube for macOS v6.0\n\n#### Fixed in v6.0\n- **Fixed Immediate Launch Crash from v5.9:**\n  - Fixed `scripts/build-macos-release.sh` omitting `ENABLE_DOWNLOADS` when compiling `AppEntry.swift`, which left `VideoDownloadService` uninjected in SwiftUI’s root environment and triggered an immediate `@Environment(VideoDownloadService.self)` crash on startup.\n  - Made all `VideoDownloadService` and `DownloadStore` SwiftUI environment lookups optional with `.shared` singleton fallbacks across every window, card, and popover so missing-environment crashes can never occur.\n  - Enabled `NSAllowsLocalNetworking` in `Info-macOS.plist` so `WKWebView` streams local `127.0.0.1` byte-range video without macOS App Transport Security blocks.\n  - Verified clean app launch via an automated macOS startup smoke test in CI.\n\n#### Features Included (from v5.9)\n- **Downloads Tab & 100% Offline Video Playback:**\n  - **Downloads** tab in the left sidebar + 1-click **Download** button on the Watch Page, right-click **Download for Offline** on Video/Shorts cards, and **⋮ → Download** inside the Google Player.\n  - Saves crisp HD `.mp4` files locally to `~/Documents/SmartTubeDownloads` with live progress, search, sort, **Import MP4…**, **Show in Finder**, and **Save MP4 Copy As…**.\n- **Fast Google HTML5 Direct Player (Replaces Slow AVPlayer):**\n  - Built-in **Google Player (Direct — Ad-Free)** modeled on Google Chrome’s HTML5 `<video>` player (`▶ 0:00 / 0:19`, volume slider, fullscreen, crisp bottom seek bar, and **`⋮` menu** for Download, Speed, Quality up to 1080p HD, PiP, and **Open in Google Chrome**).\n\n#### Install\n- **`SmartTube-macOS.app.zip`** — Unzip and drag `SmartTube.app` into `/Applications` (choose **Replace**).\n- **`SmartTube-macOS.dmg`** — Open the disk image and drag `SmartTube` onto `Applications` (choose **Replace**).\n\n> **First Launch Tip:** After replacing `/Applications/SmartTube.app`, run once if Gatekeeper prompts:\n> ```bash\n> xattr -cr /Applications/SmartTube.app\n> ```'
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" \
               releases/SmartTube-macOS.app.zip \
@@ -73,7 +89,7 @@ jobs:
               --title "$TITLE" \
               --notes "$NOTES"
           fi
-          for OLD_TAG in "v5.8-morphe-macos" "v5.7-morphe-macos" "v5.6-morphe-macos" "v5.5-morphe-macos" "v5.4-morphe-macos" "v5.3-morphe-macos" "v5.2-morphe-macos" "v5.1-morphe-macos"; do
+          for OLD_TAG in "v5.9-morphe-macos" "v5.8-morphe-macos" "v5.7-morphe-macos" "v5.6-morphe-macos" "v5.5-morphe-macos" "v5.4-morphe-macos" "v5.3-morphe-macos" "v5.2-morphe-macos" "v5.1-morphe-macos"; do
             if gh release view "$OLD_TAG" >/dev/null 2>&1; then
               gh release upload "$OLD_TAG" \
                 releases/SmartTube-macOS.app.zip \

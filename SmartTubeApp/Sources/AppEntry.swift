@@ -103,7 +103,8 @@ struct AppEntry: App {
             ))
         #endif
         #if ENABLE_DOWNLOADS
-        _cardDownloadService = State(initialValue: VideoDownloadService(api: api))
+        VideoDownloadService.shared.configureAPI(api)
+        _cardDownloadService = State(initialValue: VideoDownloadService.shared)
         #endif
         #if os(iOS)
         // Task #353: keep the Home Screen widget's snapshot in step with the Home page.

@@ -13,13 +13,15 @@ import UniformTypeIdentifiers
 /// On macOS, provides a full Offline Media Library with live download progress, search,
 /// Finder integration, MP4 export/import, and instant 0ms playback in the Google HTML5 Player.
 struct DownloadsView: View {
-    @Environment(DownloadStore.self) private var downloadStore
+    @Environment(DownloadStore.self) private var envDownloadStore: DownloadStore?
+    private var downloadStore: DownloadStore { envDownloadStore ?? .shared }
 
     #if os(iOS)
     @Environment(PlayerStateStore.self) private var playerState
     #elseif os(macOS)
     @Environment(MacPlayerCoordinator.self) private var macCoordinator: MacPlayerCoordinator?
-    @Environment(VideoDownloadService.self) private var downloadService
+    @Environment(VideoDownloadService.self) private var envDownloadService: VideoDownloadService?
+    private var downloadService: VideoDownloadService { envDownloadService ?? .shared }
     @Environment(SettingsStore.self) private var store
     @Environment(AuthService.self) private var auth
     @Environment(\.innerTubeAPI) private var api

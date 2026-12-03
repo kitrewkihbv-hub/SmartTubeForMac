@@ -48,7 +48,8 @@ public struct VideoCardView: View {
     @State private var thumbnailFallbackIndex: Int = -1
     #if !os(tvOS)
     #if ENABLE_DOWNLOADS
-    @Environment(VideoDownloadService.self) private var downloadService
+    @Environment(VideoDownloadService.self) private var envDownloadService: VideoDownloadService?
+    private var downloadService: VideoDownloadService { envDownloadService ?? .shared }
     #endif
     #endif
     #if os(tvOS)
