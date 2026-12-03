@@ -80,7 +80,7 @@ public final class MacGooglePlayerViewModel {
 
     public let videoId: String
     public let video: Video
-    public let comments: CommentsViewModel
+    let comments: CommentsController
 
     public private(set) var isPlaying: Bool = false
     public private(set) var isLoading: Bool = true
@@ -137,7 +137,7 @@ public final class MacGooglePlayerViewModel {
     private let api: InnerTubeAPI
     private var settings: AppSettings
     private let sponsorService = SponsorBlockService()
-    private var skippedSegmentIDs = Set<String>()
+    private var skippedSegmentIDs: Set<UUID> = []
     private var undoSkipTargetTime: Double?
 
     @ObservationIgnored private var activeProxyLoader: YTHLSProxyLoader?
@@ -163,7 +163,7 @@ public final class MacGooglePlayerViewModel {
         self.videoId = video.id
         self.api = api
         self.settings = settings
-        self.comments = CommentsViewModel(api: api)
+        self.comments = CommentsController(api: api)
         self.duration = video.duration ?? 0
 
         setupPlayerObservers()
@@ -990,11 +990,16 @@ public final class MacGooglePlayerViewModel {
             http.statusCode == 200,
             let rawText = String(data: data, encoding: .utf8)
         {
-            let filteredText = filterHLSMasterManifest(
-                rawText,
-                maximumHeight: maxHeight,
-                requiredVideoCodec: requiresH264 ? "avc1" : nil
-            )
+            let filteredText: String
+            if requiresH264 {
+                filteredText = filterHLSMasterManifest(
+                    rawText,
+                    maximumHeight: maxHeight ?? 1080,
+                    requiredVideoCodec: "avc1"
+                )
+            } else {
+                filteredText = rawText
+            }
             let variants = parseHLSMasterManifest(filteredText, baseURL: masterURL)
             if let cap = maxHeight {
                 parsedVariants = variants.filter { $0.key <= cap }
