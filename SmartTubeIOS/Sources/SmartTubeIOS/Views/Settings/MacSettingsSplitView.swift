@@ -37,7 +37,7 @@ enum MacSettingsCategory: String, CaseIterable, Identifiable {
     var subtitle: String {
         switch self {
         case .accounts: return "Multi-account vault & Brand channels"
-        case .appearance: return "Morphe colors, hex, OLED & density"
+        case .appearance: return "Default player, custom wallpaper, Morphe colors & OLED"
         case .feedLayout: return "Hide Shorts, watched, metadata & shelves"
         case .watchAndChat: return "Theater, Ambient, RYD & Chat Viewer"
         case .playerAndPiP: return "Engine, External Player, PiP, audio & speeds"
@@ -104,6 +104,25 @@ struct MacSettingsSplitView: View {
             id: "appearance.theme", title: "Color Scheme & Surface Style (OLED Black)",
             description: "System/Light/Dark mode plus Pure OLED Black, Midnight Slate, or Warm Charcoal surfaces.",
             keywords: ["theme", "dark", "light", "oled", "black", "amoled", "surface", "slate", "background"],
+            category: .appearance
+        ),
+        SearchableSettingItem(
+            id: "appearance.defaultPlayer", title: "Default Video Player (Google Player vs YouTube Player)",
+            description:
+                "Choose whether videos open by default in the Ad-Free Google Player (with Subtitles, Locked HD & Now Playing) or the YouTube Player.",
+            keywords: [
+                "default player", "default", "google", "google player", "youtube", "youtube player",
+                "iframe", "engine", "subtitles", "cc", "now playing",
+            ],
+            category: .appearance
+        ),
+        SearchableSettingItem(
+            id: "appearance.wallpaper", title: "Custom App Background & Wallpaper",
+            description:
+                "Upload any custom photo/wallpaper or choose an atmospheric preset with adjustable blur and dimming.",
+            keywords: [
+                "background", "custom background", "wallpaper", "image", "photo", "blur", "dimming", "aurora",
+            ],
             category: .appearance
         ),
         SearchableSettingItem(
@@ -253,7 +272,7 @@ struct MacSettingsSplitView: View {
                 .frame(maxWidth: 820, alignment: .leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .background(store.settings.surfaceBackground(for: colorScheme))
+            .macPageCanvasBackground(store.settings, colorScheme: colorScheme)
         }
         .frame(minWidth: 780, minHeight: 540)
     }

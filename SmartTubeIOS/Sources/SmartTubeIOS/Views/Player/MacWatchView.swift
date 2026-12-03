@@ -33,23 +33,20 @@ struct MacWatchView: View {
 
     var body: some View {
         GeometryReader { geo in
-            if coordinator.isFullWindowCinema {
-                fullWindowCinemaBody
+            let isWide = geo.size.width >= 960
+            let showSidePanel = !store.settings.zenModeEnabled
+                && (store.settings.showRelatedVideosPanel || store.settings.showLiveChatPanel)
+            if coordinator.isTheaterMode || !isWide {
+                theaterOrCompactLayout(
+                    viewportSize: geo.size,
+                    showSidePanel: showSidePanel,
+                    isWide: isWide
+                )
             } else {
-                let isWide = geo.size.width >= 960
-                let showSidePanel = !store.settings.zenModeEnabled
-                    && (store.settings.showRelatedVideosPanel || store.settings.showLiveChatPanel)
-                if coordinator.isTheaterMode || !isWide {
-                    theaterOrCompactLayout(
-                        viewportSize: geo.size,
-                        showSidePanel: showSidePanel,
-                        isWide: isWide
-                    )
-                } else {
-                    standardTwoColumnLayout(viewportSize: geo.size, showSidePanel: showSidePanel)
-                }
+                standardTwoColumnLayout(viewportSize: geo.size, showSidePanel: showSidePanel)
             }
         }
+        .macPageCanvasBackground(store.settings, colorScheme: colorScheme)
         .environment(
             \.openURL,
             OpenURLAction { url in
@@ -68,6 +65,9 @@ struct MacWatchView: View {
         }
         .onChange(of: coordinator.currentVideo?.id) { _, _ in
             isDescriptionExpanded = store.settings.autoExpandDescription
+        }
+        .onChange(of: coordinator.tosVM?.playerState) { _, _ in
+            MacNowPlayingManager.shared.publishNowPlaying(force: true)
         }
         .onChange(of: coordinator.tosVM?.playerError) { _, err in
             if let err, err.isFatal {
@@ -290,7 +290,20 @@ struct MacWatchView: View {
         ZStack {
             Color.black
 
-            if coordinator.isPiPActive {
+            if coordinator.isFullWindowCinema {
+                VStack(spacing: 12) {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 36))
+                        .foregroundStyle(.white.opacity(0.82))
+                    Text("Playing in Full Screen")
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                    Button("Exit Full Screen") {
+                        coordinator.exitTrueFullscreen()
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+            } else if coordinator.isPiPActive {
                 VStack(spacing: 12) {
                     Image(systemName: "pip.fill")
                         .font(.system(size: 38))
@@ -386,7 +399,11 @@ struct MacWatchView: View {
                 }
             }
 
-            if cornerRadius > 0 && !coordinator.isFullWindowCinema && !coordinator.isTheaterMode {
+            if cornerRadius > 0
+                && !coordinator.isFullWindowCinema
+                && !coordinator.isTheaterMode
+                && !store.settings.hasActiveMacBackground
+            {
                 PlayerCornerBezelShape(cornerRadius: cornerRadius)
                     .fill(pageSurfaceColor, style: FillStyle(eoFill: true))
                     .allowsHitTesting(false)

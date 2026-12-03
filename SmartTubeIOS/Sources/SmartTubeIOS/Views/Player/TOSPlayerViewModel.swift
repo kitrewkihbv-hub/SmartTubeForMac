@@ -306,7 +306,10 @@ final class TOSPlayerViewModel: NSObject {
         let config = WKWebViewConfiguration()
         config.mediaTypesRequiringUserActionForPlayback = []
         #if os(macOS)
-        config.preferences.isElementFullscreenEnabled = true
+        // Keep WebKit's secondary WKFullScreenWindow disabled on macOS so YouTube's
+        // fullscreen button routes cleanly through MacFullscreenWindowController without
+        // spawning a competing blank fullscreen Space.
+        config.preferences.isElementFullscreenEnabled = false
         #endif
         #if os(iOS)
         // CRITICAL on iOS: without this, YouTube's embed hijacks the native system
@@ -1110,18 +1113,47 @@ final class TOSPlayerViewModel: NSObject {
                 }
             }
 
-            // Bridge YouTube's built-in fullscreen button, video double-click, and 'F' shortcut
-            // to native macOS edge-to-edge Fullscreen.
-            document.addEventListener('click', function(ev) {
-                var t = ev.target;
-                if (!t || !t.closest) return;
-                var fsBtn = t.closest('.ytp-fullscreen-button');
-                if (fsBtn) {
-                    ev.preventDefault();
-                    ev.stopPropagation();
-                    postMsg({type: 'toggleFullscreen'});
-                }
-            }, true);
+            // Bridge YouTube's built-in fullscreen button, HTML5 Fullscreen API, video double-click,
+            // and 'F' shortcut to native macOS edge-to-edge Fullscreen.
+            var _lastFSBridgeMs = 0;
+            function requestMacFullscreenToggle() {
+                var now = Date.now();
+                if (now - _lastFSBridgeMs < 260) return;
+                _lastFSBridgeMs = now;
+                postMsg({type: 'toggleFullscreen'});
+            }
+            if (typeof Element !== 'undefined' && Element.prototype) {
+                Element.prototype.requestFullscreen = function() {
+                    requestMacFullscreenToggle();
+                    return Promise.resolve();
+                };
+                Element.prototype.webkitRequestFullscreen = function() {
+                    requestMacFullscreenToggle();
+                };
+            }
+            if (typeof Document !== 'undefined' && Document.prototype) {
+                Document.prototype.exitFullscreen = function() {
+                    postMsg({type: 'exitFullscreen'});
+                    return Promise.resolve();
+                };
+                Document.prototype.webkitExitFullscreen = function() {
+                    postMsg({type: 'exitFullscreen'});
+                };
+            }
+            ['pointerdown', 'mousedown', 'click'].forEach(function(evtName) {
+                document.addEventListener(evtName, function(ev) {
+                    var t = ev.target;
+                    if (!t || !t.closest) return;
+                    var fsBtn = t.closest('.ytp-fullscreen-button');
+                    if (fsBtn) {
+                        ev.preventDefault();
+                        ev.stopPropagation();
+                        if (evtName === 'click' || evtName === 'pointerdown') {
+                            requestMacFullscreenToggle();
+                        }
+                    }
+                }, true);
+            });
 
             document.addEventListener('dblclick', function(ev) {
                 var t = ev.target;

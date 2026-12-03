@@ -63,6 +63,8 @@ struct MacSettingsPaneContent: View {
     private var appearancePane: some View {
         @Bindable var store = store
         return VStack(alignment: .leading, spacing: 16) {
+            defaultVideoPlayerCard
+            customAppBackgroundCard
             settingsCard("Color Mode & Surface Theme") {
                 settingsRow("Color Mode") {
                     Picker("Color Mode", selection: $store.settings.themeName) {
@@ -489,27 +491,10 @@ struct MacSettingsPaneContent: View {
     private var playerAndPiPPane: some View {
         @Bindable var store = store
         return VStack(alignment: .leading, spacing: 16) {
-            settingsCard("Player Engine & External Player Changer") {
-                settingsRow("Built-In Player Engine") {
-                    Picker("Built-In Player Engine", selection: $store.settings.useTOSPlayerOnMac) {
-                        Text("YouTube IFrame").tag(true)
-                        Text("Google Player (Direct)").tag(false)
-                    }
-                    .pickerStyle(.segmented)
-                    .fixedSize()
-                    .accessibilityIdentifier("settings.useTOSPlayerOnMacToggle")
-                }
-                Text(
-                    store.settings.useTOSPlayerOnMac
-                        ? "Uses YouTube's official embedded player. Switch to Google Player (Direct) for ultra-fast (~300ms) ad-free playback with Google's clean HTML5 controls, HD quality selector, and 0ms offline video playback."
-                        : "Uses SmartTube's fast Google HTML5 Direct Player: ~300ms startup, ad-free playback, crisp Google HTML5 bottom seek bar & ⋮ menu (Download, Speed, Quality, PiP, Open in Chrome), and instant offline MP4 playback."
-                )
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            defaultVideoPlayerCard
 
-                Divider()
-
-                settingsRow("Default Player When Opening Videos") {
+            settingsCard("External Player Handoff") {
+                settingsRow("When Clicking a Video") {
                     Picker("Default External Player", selection: $store.settings.macExternalPlayer) {
                         ForEach(AppSettings.MacExternalPlayer.allCases, id: \.self) { target in
                             Text(target.rawValue).tag(target)
@@ -519,7 +504,7 @@ struct MacSettingsPaneContent: View {
                     .accessibilityIdentifier("settings.macExternalPlayerPicker")
                 }
                 Text(
-                    "Choose Built-in SmartTube Player, or automatically hand off clicked videos to IINA, VLC, mpv, or your Default Web Browser. You can also switch engines or open any video in an external player from the Watch Page toolbar or right-click menu."
+                    "Choose Built-in SmartTube Player (using your Default Video Player above), or automatically hand off clicked videos to IINA, VLC, mpv, or your Default Web Browser."
                 )
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -672,6 +657,239 @@ struct MacSettingsPaneContent: View {
                             let trimmed = poTokenURLDraft.trimmingCharacters(in: .whitespacesAndNewlines)
                             store.settings.poTokenServiceURL = trimmed.isEmpty ? nil : URL(string: trimmed)
                         }
+                }
+            }
+        }
+    }
+
+    // MARK: - Default Video Player Card (Google Player vs YouTube Player)
+
+    private var defaultVideoPlayerCard: some View {
+        @Bindable var store = store
+        let accent = store.settings.resolvedAccentColor
+        let isGoogleSelected = !store.settings.useTOSPlayerOnMac
+        let isYouTubeSelected = store.settings.useTOSPlayerOnMac
+
+        return settingsCard("Default Video Player") {
+            HStack(spacing: 12) {
+                playerOptionTile(
+                    title: "Google Player",
+                    badge: "AD-FREE DIRECT",
+                    subtitle: "Instant native AVPlayer with Subtitles (CC), locked HD quality, macOS Now Playing & 0ms offline video.",
+                    icon: "play.rectangle.fill",
+                    isSelected: isGoogleSelected,
+                    accent: accent
+                ) {
+                    store.settings.useTOSPlayerOnMac = false
+                    MacPlayerCoordinator.shared.switchEngine(useTOS: false)
+                }
+
+                playerOptionTile(
+                    title: "YouTube Player",
+                    badge: "OFFICIAL EMBED",
+                    subtitle: "Official YouTube web player with native live stream support, annotations & YouTube controls.",
+                    icon: "play.tv.fill",
+                    isSelected: isYouTubeSelected,
+                    accent: accent
+                ) {
+                    store.settings.useTOSPlayerOnMac = true
+                    MacPlayerCoordinator.shared.switchEngine(useTOS: true)
+                }
+            }
+            .accessibilityIdentifier("settings.useTOSPlayerOnMacToggle")
+
+            Text("Every video you open uses your Default Video Player automatically. You can still switch anytime on the Watch Page.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func playerOptionTile(
+        title: String,
+        badge: String,
+        subtitle: String,
+        icon: String,
+        isSelected: Bool,
+        accent: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Image(systemName: icon)
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(isSelected ? accent : .secondary)
+
+                    Text(title)
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.primary)
+
+                    Spacer(minLength: 4)
+
+                    if isSelected {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(accent)
+                    } else {
+                        Image(systemName: "circle")
+                            .font(.system(size: 15))
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+
+                Text(badge)
+                    .font(.system(size: 9.5, weight: .heavy))
+                    .tracking(0.6)
+                    .foregroundStyle(isSelected ? accent : .secondary)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2.5)
+                    .background(
+                        (isSelected ? accent : Color.primary).opacity(0.12),
+                        in: Capsule()
+                    )
+
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(
+                isSelected ? accent.opacity(0.13) : Color.primary.opacity(0.045),
+                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(
+                        isSelected ? accent : Color.primary.opacity(0.10),
+                        lineWidth: isSelected ? 1.8 : 1
+                    )
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Custom App Background Card
+
+    private var customAppBackgroundCard: some View {
+        @Bindable var store = store
+        let accent = store.settings.resolvedAccentColor
+        let bgManager = MacBackgroundManager.shared
+
+        return settingsCard("Custom App Background & Wallpaper") {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Window Background Style")
+                        .font(.subheadline.weight(.semibold))
+                    Text("Set a custom photo or built-in Morphe gradient wallpaper behind feeds, Watch Page & Settings.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                HStack(spacing: 8) {
+                    if bgManager.hasSavedCustomImage {
+                        Button(role: .destructive) {
+                            bgManager.clearCustomBackground()
+                            store.settings.macBackgroundImageToken &+= 1
+                            if store.settings.macBackgroundPreset == .customImage {
+                                store.settings.macBackgroundPreset = .none
+                            }
+                        } label: {
+                            Label("Remove Image", systemImage: "trash")
+                        }
+                        .controlSize(.small)
+                    }
+                    Button {
+                        if bgManager.pickAndSaveCustomBackground() {
+                            store.settings.macBackgroundImageToken &+= 1
+                            store.settings.macBackgroundPreset = .customImage
+                        }
+                    } label: {
+                        Label("Choose Custom Image…", systemImage: "photo.badge.plus")
+                    }
+                    .controlSize(.small)
+                }
+            }
+
+            LazyVGrid(
+                columns: [GridItem(.adaptive(minimum: 118, maximum: 148), spacing: 10)],
+                spacing: 10
+            ) {
+                ForEach(AppSettings.MacBackgroundPreset.allCases) { preset in
+                    let isSelected = store.settings.macBackgroundPreset == preset
+                    Button {
+                        if preset == .customImage && !bgManager.hasSavedCustomImage {
+                            if bgManager.pickAndSaveCustomBackground() {
+                                store.settings.macBackgroundImageToken &+= 1
+                                store.settings.macBackgroundPreset = .customImage
+                            }
+                        } else {
+                            store.settings.macBackgroundPreset = preset
+                        }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 6) {
+                            MacAppBackgroundView.previewSwatch(
+                                for: preset,
+                                token: store.settings.macBackgroundImageToken
+                            )
+                                .frame(height: 52)
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .strokeBorder(.white.opacity(0.18), lineWidth: 1)
+                                )
+
+                            HStack(spacing: 4) {
+                                Image(systemName: preset.symbolName)
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(isSelected ? accent : .secondary)
+                                Text(preset.displayName)
+                                    .font(.caption.weight(.semibold))
+                                    .lineLimit(1)
+                            }
+                        }
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            isSelected ? accent.opacity(0.15) : Color.primary.opacity(0.05),
+                            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(isSelected ? accent : Color.clear, lineWidth: 1.6)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            if store.settings.hasActiveMacBackground {
+                Divider().padding(.vertical, 2)
+
+                HStack(spacing: 12) {
+                    Text("Background Dimming: \(Int(round(store.settings.macBackgroundDimming * 100)))%")
+                        .font(.subheadline)
+                        .frame(width: 195, alignment: .leading)
+                    Slider(value: $store.settings.macBackgroundDimming, in: 0.15...0.90, step: 0.05)
+                }
+
+                HStack(spacing: 12) {
+                    Text("Wallpaper Blur: \(Int(round(store.settings.macBackgroundBlur))) pt")
+                        .font(.subheadline)
+                        .frame(width: 195, alignment: .leading)
+                    Slider(value: $store.settings.macBackgroundBlur, in: 0...45, step: 1)
+                }
+
+                HStack {
+                    Spacer()
+                    Button("Reset Dimming & Blur") {
+                        store.settings.macBackgroundDimming = 0.58
+                        store.settings.macBackgroundBlur = 18
+                    }
+                    .controlSize(.small)
                 }
             }
         }

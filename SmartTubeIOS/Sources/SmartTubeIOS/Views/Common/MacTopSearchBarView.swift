@@ -86,12 +86,20 @@ struct MacTopSearchBarView: View {
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 10)
-        .background(
-            store.settings.surfaceBackground(for: colorScheme)
-                .overlay(alignment: .bottom) {
-                    Divider().opacity(0.6)
-                }
-        )
+        .background {
+            if store.settings.hasActiveMacBackground {
+                Rectangle()
+                    .fill(.ultraThinMaterial)
+                    .overlay(alignment: .bottom) {
+                        Divider().opacity(0.45)
+                    }
+            } else {
+                store.settings.surfaceBackground(for: colorScheme)
+                    .overlay(alignment: .bottom) {
+                        Divider().opacity(0.6)
+                    }
+            }
+        }
         // Invisible ⌘K keyboard shortcut button to focus search from anywhere in the app
         .background {
             Button("") {

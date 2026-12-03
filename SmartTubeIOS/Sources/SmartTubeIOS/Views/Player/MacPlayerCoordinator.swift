@@ -57,13 +57,13 @@ public final class MacPlayerCoordinator {
 
     private var detailsTask: Task<Void, Never>?
     private var pipController: MacPiPWindowController?
+    private var fullscreenController: MacFullscreenWindowController?
     @ObservationIgnored private var avSystemPiPController: AVPictureInPictureController?
     @ObservationIgnored private var avSystemPiPDelegate: MacSystemAVPiPDelegate?
     private var lastAPI: InnerTubeAPI?
     private var lastSettings: AppSettings = AppSettings()
     private var lastAuthToken: String?
     private var lastSAPISID: String?
-    private var enteredNativeFullScreen: Bool = false
     @ObservationIgnored nonisolated(unsafe) private var windowObservers: [NSObjectProtocol] = []
 
     public init() {
@@ -76,37 +76,7 @@ public final class MacPlayerCoordinator {
                 self?.exitTrueFullscreen()
             }
         }
-        let fsEnterNote = NotificationCenter.default.addObserver(
-            forName: NSWindow.didEnterFullScreenNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self, self.currentVideo != nil,
-                    self.mainAppWindow()?.styleMask.contains(.fullScreen) == true
-                else { return }
-                if !self.isFullWindowCinema {
-                    self.enteredNativeFullScreen = true
-                    self.presentation = .watchPage
-                    self.isFullWindowCinema = true
-                }
-                self.applyCinemaWindowChrome(active: true)
-            }
-        }
-        let fsExitNote = NotificationCenter.default.addObserver(
-            forName: NSWindow.willExitFullScreenNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self, self.isFullWindowCinema else { return }
-                self.enteredNativeFullScreen = false
-                self.isFullWindowCinema = false
-                self.webViewReattachToken &+= 1
-                self.applyCinemaWindowChrome(active: false)
-            }
-        }
-        windowObservers = [exitNote, fsEnterNote, fsExitNote]
+        windowObservers = [exitNote]
     }
 
     deinit {
@@ -238,6 +208,17 @@ public final class MacPlayerCoordinator {
         !historyStack.isEmpty
     }
 
+    public var canGoBack: Bool {
+        !historyStack.isEmpty
+    }
+
+    public var currentPlaybackSpeed: Double {
+        if let googleVM {
+            return googleVM.playbackSpeed
+        }
+        return lastSettings.playbackSpeed
+    }
+
     public var hasNextVideo: Bool {
         !relatedVideos.isEmpty || !queueVideos.isEmpty
     }
@@ -309,12 +290,20 @@ public final class MacPlayerCoordinator {
 
         tearDownEngines()
 
+        if fullscreenController != nil {
+            fullscreenController?.close()
+            fullscreenController = nil
+        }
+
         currentVideo = effectiveVideo
         watchDetails = nil
         returnDislikes = nil
         isFullWindowCinema = false
         isTheaterMode = settings.defaultTheaterMode
         presentation = .watchPage
+
+        MacNowPlayingManager.shared.bind(to: self)
+        MacNowPlayingManager.shared.notifyVideoStarted(effectiveVideo)
 
         // Offline downloaded videos ALWAYS open instantaneously in the Google HTML5 Direct Player
         let useTOS = isLocalOfflineVideo ? false : settings.useTOSPlayerOnMac
@@ -504,56 +493,37 @@ public final class MacPlayerCoordinator {
         }
         presentation = .watchPage
         isFullWindowCinema = true
-        applyCinemaWindowChrome(active: true)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [weak self] in
+        let anchor = mainAppWindow()
+        DispatchQueue.main.async { [weak self] in
             guard let self, self.isFullWindowCinema else { return }
-            if let win = self.mainAppWindow(), !win.styleMask.contains(.fullScreen) {
-                self.enteredNativeFullScreen = true
-                win.toggleFullScreen(nil)
-            }
+            let fs = self.fullscreenController ?? MacFullscreenWindowController(coordinator: self)
+            self.fullscreenController = fs
+            fs.show(over: anchor)
             self.webViewReattachToken &+= 1
         }
     }
 
     public func exitTrueFullscreen() {
-        guard isFullWindowCinema else { return }
+        guard isFullWindowCinema || fullscreenController != nil else { return }
+        fullscreenController?.close()
+        fullscreenController = nil
         isFullWindowCinema = false
-        applyCinemaWindowChrome(active: false)
-        if enteredNativeFullScreen, let win = mainAppWindow(), win.styleMask.contains(.fullScreen) {
-            enteredNativeFullScreen = false
-            win.toggleFullScreen(nil)
-        } else {
-            enteredNativeFullScreen = false
+        if let win = mainAppWindow() {
+            win.makeKeyAndOrderFront(nil)
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+        DispatchQueue.main.async { [weak self] in
             self?.webViewReattachToken &+= 1
         }
     }
 
     private func mainAppWindow() -> NSWindow? {
-        NSApp.windows.first { !($0 is NSPanel) && $0.canBecomeMain }
+        NSApp.windows.first {
+            !($0 is NSPanel)
+                && $0.canBecomeMain
+                && $0.styleMask.contains(.titled)
+        }
             ?? NSApp.mainWindow
             ?? NSApp.keyWindow
-    }
-
-    private func applyCinemaWindowChrome(active: Bool) {
-        guard let win = mainAppWindow() else { return }
-        if active {
-            win.toolbar?.isVisible = false
-            win.titleVisibility = .hidden
-            win.titlebarAppearsTransparent = true
-            win.styleMask.insert(.fullSizeContentView)
-            win.standardWindowButton(.closeButton)?.isHidden = true
-            win.standardWindowButton(.miniaturizeButton)?.isHidden = true
-            win.standardWindowButton(.zoomButton)?.isHidden = true
-        } else {
-            win.titlebarAppearsTransparent = false
-            win.titleVisibility = .visible
-            win.toolbar?.isVisible = true
-            win.standardWindowButton(.closeButton)?.isHidden = false
-            win.standardWindowButton(.miniaturizeButton)?.isHidden = false
-            win.standardWindowButton(.zoomButton)?.isHidden = false
-        }
     }
 
     /// Expands from Mini-Player back to the full Watch Page.
@@ -573,6 +543,10 @@ public final class MacPlayerCoordinator {
             pipController = nil
             isPiPActive = false
         }
+        if fullscreenController != nil {
+            fullscreenController?.close()
+            fullscreenController = nil
+        }
         detailsTask?.cancel()
         detailsTask = nil
         liveChat?.stop()
@@ -584,6 +558,7 @@ public final class MacPlayerCoordinator {
         isFullWindowCinema = false
         isSystemPiPActive = false
         presentation = .hidden
+        MacNowPlayingManager.shared.clear()
     }
 
     // MARK: - Picture-in-Picture (macOS System PiP + SmartTube App Floating PiP)
@@ -683,6 +658,7 @@ public final class MacPlayerCoordinator {
         } else if let avVM {
             avVM.togglePlayPause()
         }
+        MacNowPlayingManager.shared.publishNowPlaying(force: true)
     }
 
     public func seek(to seconds: Double) {
@@ -694,6 +670,7 @@ public final class MacPlayerCoordinator {
         } else {
             avVM?.seek(to: clamped)
         }
+        MacNowPlayingManager.shared.publishNowPlaying(force: true)
     }
 
     public func seekRelative(_ delta: Double) {

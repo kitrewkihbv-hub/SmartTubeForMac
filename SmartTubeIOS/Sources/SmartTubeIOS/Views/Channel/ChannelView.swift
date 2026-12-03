@@ -29,6 +29,7 @@ public struct ChannelView: View {
     @Environment(PlayerRouter.self) private var playerRouter
     #elseif os(macOS)
     @Environment(MacPlayerCoordinator.self) private var macPlayerCoordinator: MacPlayerCoordinator?
+    @Environment(\.colorScheme) private var colorScheme
     #endif
 
     public init(channelId: String) {
@@ -72,7 +73,9 @@ public struct ChannelView: View {
             else { return }
             channelDestination = ChannelDestination(channelId: nextChannelId)
         }
-        #if !os(macOS)
+        #if os(macOS)
+        .macPageCanvasBackground(store.settings, colorScheme: colorScheme)
+        #else
         .fullScreenCover(item: $shortsPresentation) { target in
             ShortsPlayerView(videos: target.videos, startIndex: target.startIndex, api: api)
         }

@@ -59,7 +59,8 @@ final class YTHLSProxyLoader: NSObject, AVAssetResourceLoaderDelegate, @unchecke
     /// This unlocks rqh=1-enforced HLS segments served via the WEB client (web_safari)
     /// when a valid minted BotGuard token is available but spc= is not.
     let poToken: String?
-    /// Optional compatibility filter applied to master manifests before URI rewriting.
+    /// Optional compatibility / exact-tier filter applied to master manifests before URI rewriting.
+    let minimumVideoHeight: Int?
     let maximumVideoHeight: Int?
     let requiredVideoCodec: String?
     private let lock = NSLock()
@@ -68,14 +69,15 @@ final class YTHLSProxyLoader: NSObject, AVAssetResourceLoaderDelegate, @unchecke
     init(
         ua: String, nSolver: (unsolved: String, solved: String)? = nil,
         webViewCookies: [HTTPCookie] = [], selectedLanguageContentID: String? = nil,
-        poToken: String? = nil, maximumVideoHeight: Int? = nil,
-        requiredVideoCodec: String? = nil
+        poToken: String? = nil, minimumVideoHeight: Int? = nil,
+        maximumVideoHeight: Int? = nil, requiredVideoCodec: String? = nil
     ) {
         self.ua = ua
         self.nSolver = nSolver
         self.webViewCookies = webViewCookies
         self.selectedLanguageContentID = selectedLanguageContentID
         self.poToken = poToken
+        self.minimumVideoHeight = minimumVideoHeight
         self.maximumVideoHeight = maximumVideoHeight
         self.requiredVideoCodec = requiredVideoCodec
     }
@@ -247,16 +249,17 @@ final class YTHLSProxyLoader: NSObject, AVAssetResourceLoaderDelegate, @unchecke
         // fake segments → CoreMediaErrorDomain -12642. Skip synthesis for any master manifest.
         let isMasterManifest = text.contains("#EXT-X-STREAM-INF") || text.contains("#EXT-X-MEDIA:")
         if isMasterManifest,
-            let maximumVideoHeight,
-            let requiredVideoCodec
+            (minimumVideoHeight != nil || maximumVideoHeight != nil || requiredVideoCodec != nil)
         {
+            let capH = maximumVideoHeight ?? 4320
             text = filterHLSMasterManifest(
                 text,
-                maximumHeight: maximumVideoHeight,
+                minimumHeight: minimumVideoHeight,
+                maximumHeight: capH,
                 requiredVideoCodec: requiredVideoCodec
             )
             proxyLog.notice(
-                "[HLSProxy] filtered master to \(requiredVideoCodec, privacy: .public) <= \(maximumVideoHeight, privacy: .public)p"
+                "[HLSProxy] filtered master codec=\(requiredVideoCodec ?? "any", privacy: .public) min=\(minimumVideoHeight ?? 0, privacy: .public)p max=\(capH, privacy: .public)p"
             )
         }
         if !text.contains("#EXTINF") && !isMasterManifest {

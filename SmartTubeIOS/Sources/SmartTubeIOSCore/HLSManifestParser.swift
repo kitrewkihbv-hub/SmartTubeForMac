@@ -239,8 +239,9 @@ public func parseHLSBestVariant(from manifest: String, baseURL: URL, minHeight: 
 /// a video-only variant) keeps `EXT-X-MEDIA` audio groups and removes incompatible video.
 public func filterHLSMasterManifest(
     _ manifest: String,
+    minimumHeight: Int? = nil,
     maximumHeight: Int,
-    requiredVideoCodec: String
+    requiredVideoCodec: String?
 ) -> String {
     let lines = manifest.components(separatedBy: .newlines)
     var output: [String] = []
@@ -269,8 +270,9 @@ public func filterHLSMasterManifest(
                 .map { String(trimmed[$0]) }
                 .flatMap { $0.components(separatedBy: "x").last }
                 .flatMap(Int.init)
-            let codecMatches = trimmed.localizedCaseInsensitiveContains(requiredVideoCodec)
-            guard codecMatches, let height, height <= maximumHeight else {
+            let codecMatches = requiredVideoCodec.map { trimmed.localizedCaseInsensitiveContains($0) } ?? true
+            let minMatches = minimumHeight.map { minH in (height ?? 0) >= minH } ?? true
+            guard codecMatches, minMatches, let height, height <= maximumHeight else {
                 shouldDropNextURI = true
                 continue
             }

@@ -428,16 +428,14 @@ struct MainSidebarView: View {
                 .navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 256)
         } detail: {
             VStack(spacing: 0) {
-                if !playerCoordinator.isFullWindowCinema {
-                    MacTopSearchBarView(
-                        searchVM: searchVM,
-                        coordinator: playerCoordinator,
-                        selectedDestination: Binding(
-                            get: { selectedDestination },
-                            set: { selectSidebarDestination($0) }
-                        )
+                MacTopSearchBarView(
+                    searchVM: searchVM,
+                    coordinator: playerCoordinator,
+                    selectedDestination: Binding(
+                        get: { selectedDestination },
+                        set: { selectSidebarDestination($0) }
                     )
-                }
+                )
 
                 GeometryReader { detailGeo in
                     ZStack(alignment: .bottomTrailing) {
@@ -450,11 +448,13 @@ struct MainSidebarView: View {
                             }
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(
-                            playerCoordinator.isFullWindowCinema
-                                ? Color.black
-                                : store.settings.surfaceBackground(for: colorScheme)
-                        )
+                        .background {
+                            if !store.settings.hasActiveMacBackground,
+                                let bg = store.settings.surfaceBackground(for: colorScheme)
+                            {
+                                bg
+                            }
+                        }
 
                         if playerCoordinator.presentation == .miniPlayer {
                             let clamped = clampedMiniPlayerOffset(
@@ -526,14 +526,6 @@ struct MainSidebarView: View {
         .onChange(of: store.settings.useCustomAccentColor) { _, _ in
             if store.settings.macAppIconPreset == .accentMatched {
                 MacAppIconManager.shared.apply(settings: store.settings)
-            }
-        }
-        .onChange(of: playerCoordinator.isFullWindowCinema) { _, active in
-            if active {
-                savedColumnVisibility = columnVisibility
-                columnVisibility = .detailOnly
-            } else {
-                columnVisibility = savedColumnVisibility
             }
         }
         .onChange(of: store.settings.useTOSPlayerOnMac) { _, _ in
@@ -767,16 +759,19 @@ struct MainSidebarView: View {
         case .home:
             NavigationStack {
                 HomeView(api: api, initialSectionType: .home)
+                    .macPageCanvasBackground(store.settings, colorScheme: colorScheme)
             }
             .id(MacSidebarDestination.home)
         case .subscriptions:
             NavigationStack {
                 HomeView(api: api, initialSectionType: .subscriptions)
+                    .macPageCanvasBackground(store.settings, colorScheme: colorScheme)
             }
             .id(MacSidebarDestination.subscriptions)
         case .library:
             NavigationStack {
                 LibraryView()
+                    .macPageCanvasBackground(store.settings, colorScheme: colorScheme)
             }
             .id(MacSidebarDestination.library)
         case .downloads:
@@ -784,17 +779,20 @@ struct MainSidebarView: View {
             NavigationStack {
                 DownloadsView()
                     .environment(DownloadStore.shared)
+                    .macPageCanvasBackground(store.settings, colorScheme: colorScheme)
             }
             .id(MacSidebarDestination.downloads)
             #else
             NavigationStack {
                 LibraryView()
+                    .macPageCanvasBackground(store.settings, colorScheme: colorScheme)
             }
             .id(MacSidebarDestination.downloads)
             #endif
         case .search:
             NavigationStack {
                 SearchView()
+                    .macPageCanvasBackground(store.settings, colorScheme: colorScheme)
             }
             .id(MacSidebarDestination.search)
         case .settings:

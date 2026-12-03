@@ -263,4 +263,93 @@ struct HLSManifestParserTests {
         let result = parseHLSBestVariant(from: manifest, baseURL: masterURL, minHeight: 0)
         #expect(result == URL(string: "https://cdn.example.com/hls/1080p.m3u8"))
     }
+
+    // MARK: - Locked Quality Filtering (v6.4 Stable Quality Selection)
+
+    @Test("filterHLSMasterManifest locks strictly to 1080p when minimumHeight == maximumHeight == 1080")
+    func filterHLS_lockedTo1080p_stripsLowerTiers() {
+        let manifest = """
+            #EXTM3U
+            #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="English",DEFAULT=YES,URI="https://cdn.example.com/audio.m3u8"
+            #EXT-X-STREAM-INF:BANDWIDTH=12000000,RESOLUTION=1920x1080,CODECS="avc1.640028,mp4a.40.2",AUDIO="aud"
+            https://cdn.example.com/1080p.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=6000000,RESOLUTION=1280x720,CODECS="avc1.64001f,mp4a.40.2",AUDIO="aud"
+            https://cdn.example.com/720p.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=2500000,RESOLUTION=854x480,CODECS="avc1.4d401f,mp4a.40.2",AUDIO="aud"
+            https://cdn.example.com/480p.m3u8
+            """
+        let filtered = filterHLSMasterManifest(
+            manifest,
+            minimumHeight: 1080,
+            maximumHeight: 1080,
+            requiredVideoCodec: "avc1"
+        )
+        #expect(filtered.contains("1080p.m3u8"))
+        #expect(filtered.contains("audio.m3u8"))
+        #expect(!filtered.contains("720p.m3u8"))
+        #expect(!filtered.contains("480p.m3u8"))
+    }
+
+    @Test("filterHLSMasterManifest falls back to highest tier <= maximumHeight when exact minimumHeight is absent")
+    func filterHLS_exactHeightMissing_fallsBackToHighestBelowCap() {
+        let manifest = """
+            #EXTM3U
+            #EXT-X-STREAM-INF:BANDWIDTH=6000000,RESOLUTION=1280x720,CODECS="avc1.64001f,mp4a.40.2"
+            https://cdn.example.com/720p.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=2500000,RESOLUTION=854x480,CODECS="avc1.4d401f,mp4a.40.2"
+            https://cdn.example.com/480p.m3u8
+            """
+        let filtered = filterHLSMasterManifest(
+            manifest,
+            minimumHeight: 1080,
+            maximumHeight: 1080,
+            requiredVideoCodec: "avc1"
+        )
+        #expect(filtered.contains("720p.m3u8"))
+        #expect(!filtered.contains("480p.m3u8"))
+    }
+
+    // MARK: - Subtitles / TimedText XML + WebVTT Parsing (v6.4)
+
+    @Test("WebVTTParser parses YouTube XML timedtext (<text start dur>) and srv3 (<p t d>)")
+    func webVTTParser_parsesYouTubeXMLAndSrv3() {
+        let xmlTranscript = """
+            <?xml version="1.0" encoding="utf-8" ?><transcript><text start="1.5" dur="2.25">Hello &amp; welcome</text><text start="4.0" dur="1.5">Line&#10;Two</text></transcript>
+            """
+        let cues = WebVTTParser().parseYouTubeTimedTextXML(xmlTranscript)
+        #expect(cues.count == 2)
+        #expect(cues[0].text == "Hello & welcome")
+        #expect(abs(cues[0].startTime - 1.5) < 0.001)
+        #expect(abs(cues[0].endTime - 3.75) < 0.001)
+
+        let srv3Transcript = """
+            <?xml version="1.0" encoding="utf-8" ?><timedtext format="3"><body><p t="2000" d="3500"><s>First </s><s>caption</s></p></body></timedtext>
+            """
+        let srv3Cues = WebVTTParser().parseYouTubeTimedTextXML(srv3Transcript)
+        #expect(srv3Cues.count == 1)
+        #expect(srv3Cues[0].text == "First caption")
+        #expect(abs(srv3Cues[0].startTime - 2.0) < 0.001)
+        #expect(abs(srv3Cues[0].endTime - 5.5) < 0.001)
+    }
+
+    // MARK: - AppSettings Background & Default Player Persistence (v6.4)
+
+    @Test("AppSettings encodes and decodes macBackgroundPreset, blur, dimming, and useTOSPlayerOnMac")
+    func appSettings_v64RoundTrip() throws {
+        var s = AppSettings()
+        s.useTOSPlayerOnMac = false
+        s.macBackgroundPreset = .midnightAurora
+        s.macBackgroundDimming = 0.65
+        s.macBackgroundBlur = 24
+        s.macBackgroundImageToken = 3
+
+        let data = try JSONEncoder().encode(s)
+        let decoded = try JSONDecoder().decode(AppSettings.self, from: data)
+        #expect(decoded.useTOSPlayerOnMac == false)
+        #expect(decoded.macBackgroundPreset == .midnightAurora)
+        #expect(decoded.hasActiveMacBackground == true)
+        #expect(abs(decoded.macBackgroundDimming - 0.65) < 0.001)
+        #expect(abs(decoded.macBackgroundBlur - 24) < 0.001)
+        #expect(decoded.macBackgroundImageToken == 3)
+    }
 }

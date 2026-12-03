@@ -32,15 +32,25 @@ public actor WebVTTParser {
         self.session = session
     }
 
-    /// Fetches and parses the VTT file at `url`. Returns cues sorted by start time.
+    /// Fetches and parses the VTT (or YouTube XML timedtext) file at `url`. Returns cues sorted by start time.
     public func fetchCues(from url: URL) async throws -> [CaptionCue] {
-        var request = URLRequest(url: url)
-        request.setValue("text/vtt, */*", forHTTPHeaderField: "Accept")
+        var request = URLRequest(url: url, timeoutInterval: 12)
+        request.setValue("text/vtt, application/xml, text/xml, */*", forHTTPHeaderField: "Accept")
+        request.setValue(
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_0) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
+            forHTTPHeaderField: "User-Agent"
+        )
+        request.setValue("https://www.youtube.com", forHTTPHeaderField: "Origin")
+        request.setValue("https://www.youtube.com/", forHTTPHeaderField: "Referer")
         let (data, _) = try await session.data(for: request)
         guard let text = String(data: data, encoding: .utf8) else {
             throw URLError(.cannotDecodeContentData)
         }
-        return parseVTT(text)
+        let vttCues = parseVTT(text)
+        if !vttCues.isEmpty {
+            return vttCues
+        }
+        return parseYouTubeTimedTextXML(text)
     }
 
     // MARK: - VTT parsing
@@ -142,6 +152,61 @@ public actor WebVTTParser {
             if ch == "<" { inTag = true } else if ch == ">" { inTag = false } else if !inTag { result.append(ch) }
         }
         return result
+    }
+
+    /// Fallback parser for YouTube XML timedtext transcripts (`<text start="1.2" dur="3.4">...</text>`
+    /// and srv3 `<p t="1200" d="3400">...</p>`).
+    nonisolated public func parseYouTubeTimedTextXML(_ xml: String) -> [CaptionCue] {
+        var cues: [CaptionCue] = []
+
+        if let textRegex = try? NSRegularExpression(
+            pattern: #"<text\b([^>]*)>([\s\S]*?)</text>"#,
+            options: [.caseInsensitive]
+        ) {
+            let ns = xml as NSString
+            let matches = textRegex.matches(in: xml, range: NSRange(location: 0, length: ns.length))
+            for m in matches where m.numberOfRanges >= 3 {
+                let attrs = ns.substring(with: m.range(at: 1))
+                let body = ns.substring(with: m.range(at: 2))
+                guard let start = extractDoubleAttribute("start", from: attrs) else { continue }
+                let dur = extractDoubleAttribute("dur", from: attrs) ?? 2.5
+                let cleaned = stripVTTTags(body).decodingHTMLEntities()
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !cleaned.isEmpty && dur > 0 {
+                    cues.append(CaptionCue(startTime: start, endTime: start + dur, text: cleaned))
+                }
+            }
+        }
+
+        if cues.isEmpty, let pRegex = try? NSRegularExpression(
+            pattern: #"<p\b([^>]*)>([\s\S]*?)</p>"#,
+            options: [.caseInsensitive]
+        ) {
+            let ns = xml as NSString
+            let matches = pRegex.matches(in: xml, range: NSRange(location: 0, length: ns.length))
+            for m in matches where m.numberOfRanges >= 3 {
+                let attrs = ns.substring(with: m.range(at: 1))
+                let body = ns.substring(with: m.range(at: 2))
+                guard let startMs = extractDoubleAttribute("t", from: attrs) else { continue }
+                let durMs = extractDoubleAttribute("d", from: attrs) ?? 2500
+                let cleaned = stripVTTTags(body).decodingHTMLEntities()
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !cleaned.isEmpty && durMs > 0 {
+                    cues.append(CaptionCue(startTime: startMs / 1000.0, endTime: (startMs + durMs) / 1000.0, text: cleaned))
+                }
+            }
+        }
+
+        return cues.sorted { $0.startTime < $1.startTime }
+    }
+
+    nonisolated private func extractDoubleAttribute(_ name: String, from attrs: String) -> Double? {
+        guard let regex = try? NSRegularExpression(pattern: #"\b\#(name)="([^"]+)""#) else { return nil }
+        let ns = attrs as NSString
+        guard let m = regex.firstMatch(in: attrs, range: NSRange(location: 0, length: ns.length)),
+            m.numberOfRanges >= 2
+        else { return nil }
+        return Double(ns.substring(with: m.range(at: 1)))
     }
 }
 
