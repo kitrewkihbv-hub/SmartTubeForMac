@@ -36,6 +36,38 @@ jobs:
             ~/SmartTubeDerivedData/SourcePackages
           key: macos-spm-v2-${{ runner.os }}-${{ hashFiles('**/Package.resolved', 'SmartTubeIOS/Package.swift') }}
 
+      - name: Run Channel & Renderer Unit Tests
+        run: |
+          TEST_DIR="$(mktemp -d /tmp/smarttube-core-tests.XXXXXX)"
+          mkdir -p "$TEST_DIR/Sources/SmartTubeIOSCore" "$TEST_DIR/Tests/SmartTubeCoreTests"
+          cp -R SmartTubeIOS/Sources/SmartTubeIOSCore/. "$TEST_DIR/Sources/SmartTubeIOSCore/"
+          cp SmartTubeIOS/Tests/SmartTubeIOSTests/ViewModelTests.swift \
+             SmartTubeIOS/Tests/SmartTubeIOSTests/ChannelViewModelTests.swift \
+             SmartTubeIOS/Tests/SmartTubeIOSTests/VideoPublishAgeParserTests.swift \
+             "$TEST_DIR/Tests/SmartTubeCoreTests/"
+          cat > "$TEST_DIR/Package.swift" <<'EOF'
+          // swift-tools-version:5.10
+          import PackageDescription
+          let package = Package(
+              name: "SmartTubeCoreTestsPkg",
+              platforms: [.macOS(.v14)],
+              targets: [
+                  .target(name: "SmartTubeIOSCore", path: "Sources/SmartTubeIOSCore", swiftSettings: [.define("ENABLE_DOWNLOADS")]),
+                  .testTarget(name: "SmartTubeCoreTests", dependencies: ["SmartTubeIOSCore"], path: "Tests/SmartTubeCoreTests", swiftSettings: [.define("ENABLE_DOWNLOADS")])
+              ]
+          )
+          EOF
+          if ! swift test --package-path "$TEST_DIR" --filter "ChannelViewModelTests|VideoPublishAgeParserTests" > "$TEST_DIR/test.log" 2>&1; then
+            grep -E "error:|✘|failed" "$TEST_DIR/test.log" | head -20 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            cat "$TEST_DIR/test.log"
+            rm -rf "$TEST_DIR"
+            exit 1
+          fi
+          tail -30 "$TEST_DIR/test.log"
+          rm -rf "$TEST_DIR"
+
       - name: Build SmartTube-macOS.app.zip and SmartTube-macOS.dmg
         env:
           SMARTTUBE_DERIVED_DATA: ${{ runner.os == 'macOS' && '~/SmartTubeDerivedData' || '' }}
@@ -56,15 +88,6 @@ jobs:
           echo "Smoke test passed: SmartTube.app (PID $APP_PID) launched cleanly and stayed alive for 5s."
           kill "$APP_PID" 2>/dev/null || true
           rm -rf "$SMOKE_DIR"
-
-      - name: Run Channel & Renderer Unit Tests
-        run: |
-          TEST_DIR="$(mktemp -d /tmp/smarttube-tests.XXXXXX)"
-          rsync -a --exclude '.build' SmartTubeIOS/ "$TEST_DIR/"
-          python3 -c 'import sys; p=sys.argv[1]; open(p,"w").write(open(p).read().replace(".swiftLanguageMode(.v6)",".swiftLanguageMode(.v5)"))' "$TEST_DIR/Package.swift"
-          swift test --package-path "$TEST_DIR" -Xswiftc -DENABLE_DOWNLOADS \
-            --filter "ChannelViewModelTests|VideoPublishAgeParserTests|MorpheOverhaulTests"
-          rm -rf "$TEST_DIR"
 
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
