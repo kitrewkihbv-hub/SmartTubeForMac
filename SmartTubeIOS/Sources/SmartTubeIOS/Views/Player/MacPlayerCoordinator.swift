@@ -63,6 +63,9 @@ public final class MacPlayerCoordinator {
     private var lastSettings: AppSettings = AppSettings()
     private var lastAuthToken: String?
     private var lastSAPISID: String?
+    /// When `true`, holds a display-sleep activity assertion while a video is actively playing.
+    /// Defaults to `false` so watching a video to fall asleep still lets the screen turn off.
+    public var preventDisplaySleepDuringPlayback: Bool = false
     private var enteredNativeFullScreen: Bool = false
     @ObservationIgnored nonisolated(unsafe) private var windowObservers: [NSObjectProtocol] = []
 
@@ -261,6 +264,7 @@ public final class MacPlayerCoordinator {
         lastSettings = settings
         lastAuthToken = authToken
         lastSAPISID = sapisid
+        preventDisplaySleepDuringPlayback = settings.preventDisplaySleepDuringPlayback
 
         var effectiveVideo = video
         if let localURL = effectiveVideo.localFileURL {
@@ -359,12 +363,17 @@ public final class MacPlayerCoordinator {
     public func syncSettings(_ settings: AppSettings) {
         let isLocalOffline = (currentVideo?.localFileURL != nil)
         let engineChanged = !isLocalOffline && (settings.useTOSPlayerOnMac != isUsingTOSPlayer)
+        let sleepChanged = settings.preventDisplaySleepDuringPlayback != preventDisplaySleepDuringPlayback
         lastSettings = settings
+        preventDisplaySleepDuringPlayback = settings.preventDisplaySleepDuringPlayback
         tosVM?.updateSettings(settings)
         googleVM?.updateSettings(settings)
         avVM?.updateSettings(settings)
         if engineChanged, currentVideo != nil {
             switchEngine(useTOS: settings.useTOSPlayerOnMac)
+        }
+        if sleepChanged {
+            MacNowPlayingManager.shared.refreshDisplaySleepActivity()
         }
     }
 
@@ -584,6 +593,7 @@ public final class MacPlayerCoordinator {
         isFullWindowCinema = false
         isSystemPiPActive = false
         presentation = .hidden
+        MacNowPlayingManager.shared.refreshDisplaySleepActivity()
     }
 
     // MARK: - Picture-in-Picture (macOS System PiP + SmartTube App Floating PiP)
@@ -683,6 +693,7 @@ public final class MacPlayerCoordinator {
         } else if let avVM {
             avVM.togglePlayPause()
         }
+        MacNowPlayingManager.shared.refreshDisplaySleepActivity()
     }
 
     public func seek(to seconds: Double) {

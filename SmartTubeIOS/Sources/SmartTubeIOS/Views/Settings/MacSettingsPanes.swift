@@ -222,6 +222,78 @@ struct MacSettingsPaneContent: View {
                 }
             }
 
+            settingsCard("Custom App Background & Wallpaper") {
+                settingsRow("Background Preset") {
+                    Picker("Background", selection: $store.settings.macBackgroundPreset) {
+                        ForEach(AppSettings.MacBackgroundPreset.allCases, id: \.self) { preset in
+                            HStack(spacing: 8) {
+                                MacAppBackgroundView.previewSwatch(for: preset, token: store.settings.macBackgroundImageToken)
+                                Text(preset.displayName)
+                                    .font(.caption.weight(.semibold))
+                                    .lineLimit(1)
+                            }
+                            .tag(preset)
+                        }
+                    }
+                    .frame(width: 260)
+                }
+
+                if store.settings.hasActiveMacBackground {
+                    settingsRow("Background Dimming") {
+                        Slider(
+                            value: Binding(
+                                get: { store.settings.macBackgroundDimming },
+                                set: { store.settings.macBackgroundDimming = $0 }
+                            ),
+                            in: 0.10...0.92,
+                            step: 0.05
+                        )
+                        .frame(width: 180)
+                    }
+                    settingsRow("Wallpaper Blur") {
+                        Slider(
+                            value: Binding(
+                                get: { store.settings.macBackgroundBlur },
+                                set: { store.settings.macBackgroundBlur = $0 }
+                            ),
+                            in: 0...32,
+                            step: 1
+                        )
+                        .frame(width: 180)
+                    }
+                }
+
+                Divider().padding(.vertical, 2)
+
+                HStack {
+                    Text("Custom Image")
+                        .font(.subheadline.weight(.semibold))
+                    Spacer()
+                    Button {
+                        if MacBackgroundManager.shared.pickAndSaveCustomBackground() {
+                            store.settings.macBackgroundPreset = .customImage
+                            store.settings.macBackgroundImageToken &+= 1
+                        }
+                    } label: {
+                        Label("Upload from Finder…", systemImage: "photo.badge.plus")
+                    }
+                    .controlSize(.small)
+                    if store.settings.macBackgroundPreset == .customImage {
+                        Button(role: .destructive) {
+                            MacBackgroundManager.shared.clearCustomBackground()
+                            store.settings.macBackgroundPreset = .none
+                        } label: {
+                            Label("Clear", systemImage: "trash")
+                        }
+                        .controlSize(.small)
+                    }
+                }
+
+                Text("Upload any image from your Mac or pick a Morphe atmospheric preset. Background Dimming and Wallpaper Blur sliders adjust readability above the wallpaper.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
             settingsCard("Morphe Accent Color & Custom Hex Studio") {
                 Toggle("Use Custom Morphe Hex / RGB Color", isOn: $store.settings.useCustomAccentColor)
 
@@ -563,6 +635,21 @@ struct MacSettingsPaneContent: View {
 
                 Toggle("Audio-Only Mode (Direct Stream)", isOn: $store.settings.audioOnlyMode)
                 Toggle("Background Playback", isOn: $store.settings.backgroundPlaybackEnabled)
+            }
+
+            settingsCard("Display Sleep While Playing") {
+                Toggle(
+                    "Keep Screen Awake While Playing Video",
+                    isOn: $store.settings.preventDisplaySleepDuringPlayback
+                )
+                .onChange(of: store.settings.preventDisplaySleepDuringPlayback) { _, _ in
+                    MacPlayerCoordinator.shared.syncSettings(store.settings)
+                }
+                Text(
+                    "When enabled, macOS will not dim or turn off the display while a video is actively playing. Off by default so watching a video to fall asleep still lets the screen turn off naturally."
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
             }
 
             settingsCard("Picture-in-Picture (PiP) & Movable Mini-Player") {

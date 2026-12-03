@@ -451,9 +451,20 @@ struct MainSidebarView: View {
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(
-                            playerCoordinator.isFullWindowCinema
-                                ? Color.black
-                                : store.settings.surfaceBackground(for: colorScheme)
+                            Group {
+                                if playerCoordinator.isFullWindowCinema {
+                                    Color.black
+                                } else if store.settings.hasActiveMacBackground {
+                                    MacAppBackgroundView(
+                                        preset: store.settings.macBackgroundPreset,
+                                        dimming: store.settings.macBackgroundDimming,
+                                        blur: store.settings.macBackgroundBlur,
+                                        imageToken: store.settings.macBackgroundImageToken
+                                    )
+                                } else {
+                                    store.settings.surfaceBackground(for: colorScheme) ?? Color.primary.opacity(0.05)
+                                }
+                            }
                         )
 
                         if playerCoordinator.presentation == .miniPlayer {
@@ -543,6 +554,9 @@ struct MainSidebarView: View {
             playerCoordinator.syncSettings(store.settings)
         }
         .onChange(of: store.settings.macPiPMode) { _, _ in
+            playerCoordinator.syncSettings(store.settings)
+        }
+        .onChange(of: store.settings.preventDisplaySleepDuringPlayback) { _, _ in
             playerCoordinator.syncSettings(store.settings)
         }
         .environment(searchVM)

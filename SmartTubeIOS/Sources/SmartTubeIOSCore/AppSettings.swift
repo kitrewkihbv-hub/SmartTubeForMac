@@ -203,6 +203,21 @@ public struct AppSettings: Codable {
     /// Custom text shown in the macOS window titlebar / top header (replaces `"SmartTube"`).
     public var customHeaderTitle: String
 
+    // MARK: macOS Custom Background & Wallpaper
+    /// Selected macOS app wallpaper / custom background preset.
+    public var macBackgroundPreset: MacBackgroundPreset
+    /// Dark/light readability scrim opacity (`0.10...0.92`) layered above custom macOS backgrounds.
+    public var macBackgroundDimming: Double
+    /// Blur radius (`0...32`) applied to custom macOS backgrounds.
+    public var macBackgroundBlur: Double
+    /// Monotonic counter incremented when a new custom background image is saved on disk.
+    public var macBackgroundImageToken: Int
+
+    /// `true` when a custom background or non-none preset is active.
+    public var hasActiveMacBackground: Bool {
+        macBackgroundPreset != .none
+    }
+
     // MARK: Morphe Feed De-Clutter Tweaks
     public var hideMixesAndPlaylists: Bool
     public var hideChannelAvatarInFeed: Bool
@@ -230,6 +245,9 @@ public struct AppSettings: Codable {
     public var miniPlayerOffsetX: Double
     /// Saved vertical drag offset of the in-window Mini-Player (`0` = default bottom-right anchor).
     public var miniPlayerOffsetY: Double
+    /// When `true`, prevents macOS from dimming/sleeping the display while a video is actively playing.
+    /// Defaults to `false` so watching a video to fall asleep still lets the screen turn off naturally.
+    public var preventDisplaySleepDuringPlayback: Bool
 
     // Note: there is no `useTOSPlayerOnIOS` setting. The TOS-compliant player is
     // always used on iOS (PlayerRouter.open(), gated #if os(iOS)) — see
@@ -332,6 +350,33 @@ public struct AppSettings: Codable {
         case emeraldPulse = "Emerald Pulse"
         case accentMatched = "Match Accent"
         case customImage = "Custom Image"
+    }
+
+    /// Selectable macOS app background / wallpaper preset.
+    public enum MacBackgroundPreset: String, Codable, CaseIterable, Identifiable, Sendable {
+        case none = "None"
+        case midnightAurora = "Midnight Aurora"
+        case midnightIndigo = "Midnight Indigo"
+        case crimsonDusk = "Crimson Dusk"
+        case emeraldForest = "Emerald Forest"
+        case deepOcean = "Deep Ocean"
+        case customImage = "Custom Image"
+
+        public var id: String { rawValue }
+
+        public var displayName: String { rawValue }
+
+        public var symbolName: String {
+            switch self {
+            case .none: return "rectangle"
+            case .midnightAurora: return "sparkles"
+            case .midnightIndigo: return "moon.fill"
+            case .crimsonDusk: return "sunset.fill"
+            case .emeraldForest: return "leaf.fill"
+            case .deepOcean: return "drop.fill"
+            case .customImage: return "photo.fill"
+            }
+        }
     }
 
     /// `.system` keeps the `AccentColor` asset from the app bundle.
@@ -463,6 +508,10 @@ public struct AppSettings: Codable {
         macAppIconPreset = .defaultIcon
         customAppIconMaskSquircle = true
         customHeaderTitle = "SmartTube"
+        macBackgroundPreset = .none
+        macBackgroundDimming = 0.50
+        macBackgroundBlur = 0.0
+        macBackgroundImageToken = 0
         hideMixesAndPlaylists = false
         hideChannelAvatarInFeed = false
         hideViewCountInFeed = false
@@ -484,6 +533,7 @@ public struct AppSettings: Codable {
         macPiPMode = .appFloatingWindow
         miniPlayerOffsetX = 0
         miniPlayerOffsetY = 0
+        preventDisplaySleepDuringPlayback = false
         settingsVersion = 1
     }
 }
@@ -587,9 +637,14 @@ extension AppSettings {
         case macAppIconPreset
         case customAppIconMaskSquircle
         case customHeaderTitle
+        case macBackgroundPreset
+        case macBackgroundDimming
+        case macBackgroundBlur
+        case macBackgroundImageToken
         case macPiPMode
         case miniPlayerOffsetX
         case miniPlayerOffsetY
+        case preventDisplaySleepDuringPlayback
     }
 
     public init(from decoder: Decoder) throws {
@@ -707,11 +762,23 @@ extension AppSettings {
             Bool.self, forKey: .customAppIconMaskSquircle, default: d.customAppIconMaskSquircle)
         customHeaderTitle = c.safeDecode(
             String.self, forKey: .customHeaderTitle, default: d.customHeaderTitle)
+        macBackgroundPreset = c.safeDecode(
+            MacBackgroundPreset.self, forKey: .macBackgroundPreset, default: d.macBackgroundPreset)
+        macBackgroundDimming = min(
+            max(c.safeDecode(Double.self, forKey: .macBackgroundDimming, default: d.macBackgroundDimming), 0.10), 0.92)
+        macBackgroundBlur = min(
+            max(c.safeDecode(Double.self, forKey: .macBackgroundBlur, default: d.macBackgroundBlur), 0.0), 32.0)
+        macBackgroundImageToken = c.safeDecode(
+            Int.self, forKey: .macBackgroundImageToken, default: d.macBackgroundImageToken)
         macPiPMode = c.safeDecode(
             MacPiPMode.self, forKey: .macPiPMode, default: d.macPiPMode)
         miniPlayerOffsetX = c.safeDecode(
             Double.self, forKey: .miniPlayerOffsetX, default: d.miniPlayerOffsetX)
         miniPlayerOffsetY = c.safeDecode(
             Double.self, forKey: .miniPlayerOffsetY, default: d.miniPlayerOffsetY)
+        preventDisplaySleepDuringPlayback = c.safeDecode(
+            Bool.self, forKey: .preventDisplaySleepDuringPlayback,
+            default: d.preventDisplaySleepDuringPlayback
+        )
     }
 }
