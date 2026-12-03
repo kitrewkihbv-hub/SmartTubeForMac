@@ -81,8 +81,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.void.smarttube.app
         PRODUCT_NAME: SmartTube
-        MARKETING_VERSION: "6.0"
-        CURRENT_PROJECT_VERSION: "26"
+        MARKETING_VERSION: "6.1"
+        CURRENT_PROJECT_VERSION: "27"
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: Info.plist
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

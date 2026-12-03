@@ -447,7 +447,7 @@ public struct AppSettings: Codable {
         preferH264 = false
         iCloudSyncEnabled = false
         #if os(macOS)
-        useTOSPlayerOnMac = true
+        useTOSPlayerOnMac = false
         #else
         useTOSPlayerOnMac = false
         #endif

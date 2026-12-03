@@ -60,6 +60,14 @@ struct AppEntry: App {
         // methods know to skip Crashlytics.crashlytics() instead of hitting the fatal
         // "default app not configured" error.
         let settingsStore = SettingsStore()
+        #if os(macOS)
+        let migrationKey = "smarttube.migratedInAppGooglePlayerV61"
+        if !UserDefaults.standard.bool(forKey: migrationKey) {
+            UserDefaults.standard.set(true, forKey: migrationKey)
+            settingsStore.settings.useTOSPlayerOnMac = false
+            settingsStore.settings.macExternalPlayer = .builtIn
+        }
+        #endif
         let hasValidFirebaseConfig: Bool = {
             guard
                 let path = Bundle.main.path(forResource: "GoogleService-Info", ofType: "plist"),

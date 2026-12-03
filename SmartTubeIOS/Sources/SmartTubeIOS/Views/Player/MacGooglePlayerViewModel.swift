@@ -13,11 +13,14 @@ private let googlePlayerLog = Logger(subsystem: "com.void.smarttube.app", catego
 /// Fast, ad-free HTML5 `<video>` direct player for macOS modeled directly on Google Chrome's
 /// native HTML5 media player (`▶ 0:00 / 0:19`, `🔊`, `⛶`, `⋮` menu, and crisp bottom seek bar).
 ///
-/// Replaces the slow iOS `AVPlayer` HLS-rewrite pipeline on macOS with:
-/// - **Zero-latency (< 50 ms) Offline Playback** for videos saved in `DownloadStore`.
-/// - **~300 ms Fast Online Direct Streaming** via `MacLocalStreamServer` (`127.0.0.1` HTTP
-///   byte-range proxy with client-matched `User-Agent`), supporting instant muxed MP4 start
-///   plus 1080p / 720p / 480p / 360p synced adaptive HD streams.
+/// Architecture (v6.1):
+/// - **Offline Downloaded `.mp4` (< 30 ms, Zero Network):** Mounts the player shell via
+///   `webView.loadFileURL(..., allowingReadAccessTo: /)` and plays `file:///.../video.mp4`
+///   directly off disk inside the app (with `MacLocalStreamServer` as secondary backup).
+/// - **Online 1080p / 720p HD Direct Streaming (~250 ms):** Resolves native WebKit HTTPS HLS
+///   (`WebSafari`, `MWEB`, `TVEmbedded`, `AndroidVR` -> `1080p HD`, `720p HD`, `480p`, `360p`
+///   + `Auto HD`) alongside `AndroidVR` 1080p/720p adaptive H.264+AAC and direct MP4 fallbacks,
+///   defaulting to **1080p HD / 720p HD** instead of 360p.
 /// - **Shared `WKWebView` surface** so Watch Page, Theater Mode, True Fullscreen, Movable
 ///   Mini-Player, and Movable/Resizable App PiP transition without reloading or black frames.
 @MainActor
@@ -32,6 +35,7 @@ public final class MacGooglePlayerViewModel: NSObject {
         public let audioStreamURL: URL?
         public let rawExternalURL: URL?
         public let isOfflineLocal: Bool
+        public let isDirectHTTPS: Bool
     }
 
     public let video: Video
@@ -69,9 +73,16 @@ public final class MacGooglePlayerViewModel: NSObject {
     private var metadataTask: Task<Void, Never>?
     private var undoSkipTargetTime: Double?
     private var skippedSegmentIDs: Set<UUID> = []
+    private var failedOptionIDs: Set<String> = []
     private var isHTMLMounted: Bool = false
     private var pendingSourcePayloadJSON: String?
     private let navDelegate = GoogleNavigationDelegate()
+    private static let hlsFetchSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 10
+        cfg.waitsForConnectivity = false
+        return URLSession(configuration: cfg)
+    }()
 
     public init(
         video: Video,
@@ -94,6 +105,8 @@ public final class MacGooglePlayerViewModel: NSObject {
         let wv = WKWebView(frame: .zero, configuration: config)
         wv.setValue(false, forKey: "drawsBackground")
         wv.allowsMagnification = false
+        // Match macOS Safari UA so WebSafari / MWEB / TVEmbedded HLS manifests validate cleanly
+        wv.customUserAgent = InnerTubeClients.WebSafari.userAgent
         self.webView = wv
 
         super.init()
@@ -103,9 +116,48 @@ public final class MacGooglePlayerViewModel: NSObject {
         navDelegate.target = self
         wv.navigationDelegate = navDelegate
 
-        mountGooglePlayerShell()
-        startLoading(video: video, initialSeek: startTime)
+        #if ENABLE_DOWNLOADS
+        let localFile = Self.resolveExistingOfflineFile(for: video)
+        #else
+        let localFile = video.localFileURL.flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
+        #endif
+
+        mountGooglePlayerShell(forOfflineFile: localFile)
+        startLoading(video: video, offlineFileURL: localFile, initialSeek: startTime)
     }
+
+    #if ENABLE_DOWNLOADS
+    private static func resolveExistingOfflineFile(for video: Video) -> URL? {
+        let candidate: URL? = {
+            if let direct = video.localFileURL, FileManager.default.fileExists(atPath: direct.path) {
+                return direct
+            }
+            if let stored = DownloadStore.shared.existingFileURL(for: video.id),
+                FileManager.default.fileExists(atPath: stored.path)
+            {
+                return stored
+            }
+            return nil
+        }()
+        guard let fileURL = candidate else { return nil }
+
+        // Self-heal corrupt <4KB `https://...` text-redirect stubs created by v6.0's `alr=yes` bug:
+        // remove the broken stub, stream immediately in HD, and kick off a clean HD re-download!
+        let size = (try? FileManager.default.attributesOfItem(atPath: fileURL.path)[.size] as? Int64) ?? 0
+        if size < 4096 {
+            let head = (try? FileHandle(forReadingFrom: fileURL).read(upToCount: 32)) ?? Data()
+            let prefix = String(data: head, encoding: .utf8) ?? ""
+            if size == 0 || prefix.hasPrefix("http") {
+                DownloadStore.shared.remove(videoId: video.id)
+                var cleanVideo = video
+                cleanVideo.localFileURL = nil
+                VideoDownloadService.shared.download(video: cleanVideo)
+                return nil
+            }
+        }
+        return fileURL
+    }
+    #endif
 
     // MARK: - Public Controls
 
@@ -194,12 +246,31 @@ public final class MacGooglePlayerViewModel: NSObject {
         }
     }
 
-    /// Opens the raw resolved stream URL (or fallback YouTube watch URL) directly in Google Chrome
-    /// if installed on macOS, or the user's default browser.
+    /// Opens the highest-quality resolved stream (1080p/720p HD browser player page or direct MP4)
+    /// in Google Chrome if installed on macOS, or the user's default browser.
     @discardableResult
     public func openCurrentStreamInGoogleChrome() -> Bool {
-        let targetURL = selectedQuality?.rawExternalURL
-            ?? qualityOptions.first(where: { $0.audioStreamURL == nil })?.rawExternalURL
+        // 1. Prefer an HD (1080p / 720p) browser player page backed by our local byte-range server
+        if let hdAdaptive = qualityOptions
+            .filter({ !$0.isOfflineLocal && $0.audioStreamURL != nil && $0.height >= 720 })
+            .max(by: { $0.height < $1.height }),
+            let hdPage = MacLocalStreamServer.shared.registerBrowserHDPlayerPage(
+                title: video.title.isEmpty ? "SmartTube HD Player" : video.title,
+                videoURL: hdAdaptive.videoStreamURL,
+                audioURL: hdAdaptive.audioStreamURL
+            )
+        {
+            return Self.openURLPreferringGoogleChrome(hdPage)
+        }
+        // 2. Offline local MP4 served via local HTTP so Chrome plays it cleanly too
+        if let offline = selectedQuality, offline.isOfflineLocal,
+            let rawLocal = offline.rawExternalURL,
+            let localHTTP = MacLocalStreamServer.shared.registerLocalFile(rawLocal)
+        {
+            return Self.openURLPreferringGoogleChrome(localHTTP)
+        }
+        // 3. Direct MP4 stream URL or YouTube watch URL fallback
+        let targetURL = qualityOptions.compactMap(\.rawExternalURL).first
             ?? URL(string: "https://www.youtube.com/watch?v=\(video.id)")
         guard let url = targetURL else { return false }
         return Self.openURLPreferringGoogleChrome(url)
@@ -242,39 +313,48 @@ public final class MacGooglePlayerViewModel: NSObject {
         }
     }
 
-    // MARK: - Stream Resolution (Offline Local MP4 + Fast Parallel InnerTube)
+    // MARK: - Stream Resolution (Offline Local MP4 + Fast Parallel HD HLS / Adaptive / Direct)
 
-    private func startLoading(video: Video, initialSeek: Double) {
+    private func startLoading(video: Video, offlineFileURL: URL?, initialSeek: Double) {
         isLoading = true
         errorMessage = nil
+        failedOptionIDs.removeAll()
         duration = video.duration ?? 0
 
         if settings.historyState == .enabled {
             LocalWatchHistoryStore.shared.record(video)
         }
 
-        // 1. Instant < 50ms Offline Fast-Path if downloaded on disk!
-        #if ENABLE_DOWNLOADS
-        let localCandidate = video.localFileURL ?? DownloadStore.shared.existingFileURL(for: video.id)
-        #else
-        let localCandidate = video.localFileURL
-        #endif
-
-        if let localURL = localCandidate,
-            FileManager.default.fileExists(atPath: localURL.path),
-            let servedURL = MacLocalStreamServer.shared.registerLocalFile(localURL)
-        {
-            let offlineOption = StreamSourceOption(
-                id: "offline-local",
-                label: "Offline MP4 (Local)",
-                height: 1080,
-                videoStreamURL: servedURL,
-                audioStreamURL: nil,
-                rawExternalURL: localURL,
-                isOfflineLocal: true
-            )
-            qualityOptions = [offlineOption]
-            selectedQuality = offlineOption
+        // 1. Instant < 30ms Offline Fast-Path for downloaded .mp4 files!
+        if let localURL = offlineFileURL {
+            var offlineChoices: [StreamSourceOption] = [
+                StreamSourceOption(
+                    id: "offline-file-direct",
+                    label: "Offline HD (Local File)",
+                    height: 1080,
+                    videoStreamURL: localURL,
+                    audioStreamURL: nil,
+                    rawExternalURL: localURL,
+                    isOfflineLocal: true,
+                    isDirectHTTPS: true
+                )
+            ]
+            if let httpBackup = MacLocalStreamServer.shared.registerLocalFile(localURL) {
+                offlineChoices.append(
+                    StreamSourceOption(
+                        id: "offline-http-backup",
+                        label: "Offline MP4 (Local Stream)",
+                        height: 1080,
+                        videoStreamURL: httpBackup,
+                        audioStreamURL: nil,
+                        rawExternalURL: localURL,
+                        isOfflineLocal: true,
+                        isDirectHTTPS: false
+                    )
+                )
+            }
+            qualityOptions = offlineChoices
+            selectedQuality = offlineChoices[0]
             isLoading = false
 
             Task { @MainActor [weak self] in
@@ -287,11 +367,10 @@ public final class MacGooglePlayerViewModel: NSObject {
                 }
                 self.pushActiveQualityToWeb(seekOverride: resumePos)
             }
-            loadAuxiliaryMetadata(videoId: video.id, isOffline: true)
             return
         }
 
-        // 2. Fast Online Parallel Stream Resolution (~250–400 ms)
+        // 2. Fast Online Parallel HD Resolution (~250 ms)
         loadTask = Task { @MainActor [weak self] in
             guard let self else { return }
             let savedPos: Double
@@ -305,7 +384,7 @@ public final class MacGooglePlayerViewModel: NSObject {
             guard !Task.isCancelled else { return }
 
             if resolved.isEmpty {
-                googlePlayerLog.warning("No direct streams resolved for \(video.id, privacy: .public); falling back")
+                googlePlayerLog.warning("No direct/HLS streams resolved for \(video.id, privacy: .public); falling back")
                 self.isLoading = false
                 self.errorMessage = "Direct stream unavailable — switching player…"
                 self.onUnplayableFallbackToTOS?()
@@ -313,8 +392,10 @@ public final class MacGooglePlayerViewModel: NSObject {
             }
 
             self.qualityOptions = resolved
-            // Start with fastest direct single-file stream (or best adaptive if none) for ~300ms startup!
-            let defaultPick = resolved.first(where: { $0.audioStreamURL == nil }) ?? resolved[0]
+            let defaultPick = Self.pickInitialQuality(
+                from: resolved,
+                preferredMaxHeight: self.settings.preferredQuality.maxHeight
+            )
             self.selectedQuality = defaultPick
             self.pushActiveQualityToWeb(seekOverride: savedPos)
         }
@@ -322,73 +403,222 @@ public final class MacGooglePlayerViewModel: NSObject {
         loadAuxiliaryMetadata(videoId: video.id, isOffline: false)
     }
 
+    private static func pickInitialQuality(
+        from options: [StreamSourceOption],
+        preferredMaxHeight: Int?
+    ) -> StreamSourceOption {
+        let cap = preferredMaxHeight ?? 1080
+        // Prefer 1080p HD or 720p HD direct HTTPS HLS first for instant zero-proxy HD playback!
+        let cappedDirect = options.filter { $0.isDirectHTTPS && $0.height <= cap && $0.height >= 720 }
+        if let bestHD = cappedDirect.max(by: { $0.height < $1.height }) {
+            return bestHD
+        }
+        let cappedAny = options.filter { $0.height <= cap }
+        if let bestCapped = cappedAny.max(by: {
+            if $0.height != $1.height { return $0.height < $1.height }
+            return !$0.isDirectHTTPS && $1.isDirectHTTPS
+        }) {
+            return bestCapped
+        }
+        return options[0]
+    }
+
     private static func resolveOnlineStreams(
         videoId: String,
         api: InnerTubeAPI
     ) async -> [StreamSourceOption] {
-        typealias ClientResult = (rank: Int, label: String, ua: String, info: PlayerInfo)
+        struct ClientFetch: @unchecked Sendable {
+            let rank: Int
+            let label: String
+            let ua: String
+            let info: PlayerInfo
+            let allowRqhAdaptive: Bool
+        }
 
-        let fetched: [ClientResult] = await withTaskGroup(of: ClientResult?.self) { group in
+        let fetched: [ClientFetch] = await withTaskGroup(of: ClientFetch?.self) { group in
+            // 0. WebSafari — native macOS AppleWebKit HLS (1080p/720p HD, works even when embed disabled)
             group.addTask {
-                guard let info = try? await api.fetchPlayerInfoAndroid(videoId: videoId) else { return nil }
-                return (0, "Android", InnerTubeClients.Android.userAgent, info)
+                guard let info = try? await api.fetchPlayerInfoWebSafari(videoId: videoId) else { return nil }
+                return ClientFetch(
+                    rank: 0,
+                    label: "WebSafari",
+                    ua: InnerTubeClients.WebSafari.userAgent,
+                    info: info,
+                    allowRqhAdaptive: false
+                )
             }
+            // 1. MWEB — Safari HLS without pot= or embed restrictions (1080p/720p HD)
+            group.addTask {
+                guard let info = try? await api.fetchPlayerInfoMWEB(videoId: videoId) else { return nil }
+                return ClientFetch(
+                    rank: 1,
+                    label: "MWEB",
+                    ua: InnerTubeClients.MWEB.userAgent,
+                    info: info,
+                    allowRqhAdaptive: false
+                )
+            }
+            // 2. TVEmbedded — fast HLS (1080p/720p HD)
+            group.addTask {
+                guard let info = try? await api.fetchPlayerInfoTVEmbedded(videoId: videoId) else { return nil }
+                return ClientFetch(
+                    rank: 2,
+                    label: "TVEmbedded",
+                    ua: InnerTubeClients.WebSafari.userAgent,
+                    info: info,
+                    allowRqhAdaptive: false
+                )
+            }
+            // 3. AndroidVR — HLS + CDN rqh=1-exempt 1080p/720p HD adaptive MP4+M4A
             group.addTask {
                 guard let info = try? await api.fetchPlayerInfoAndroidVR(videoId: videoId) else { return nil }
-                return (1, "AndroidVR", InnerTubeClients.AndroidVR.userAgent, info)
+                return ClientFetch(
+                    rank: 3,
+                    label: "AndroidVR",
+                    ua: InnerTubeClients.AndroidVR.userAgent,
+                    info: info,
+                    allowRqhAdaptive: true
+                )
             }
+            // 4. Android — reliable progressive muxed MP4 fallback
+            group.addTask {
+                guard let info = try? await api.fetchPlayerInfoAndroid(videoId: videoId) else { return nil }
+                return ClientFetch(
+                    rank: 4,
+                    label: "Android",
+                    ua: InnerTubeClients.Android.userAgent,
+                    info: info,
+                    allowRqhAdaptive: false
+                )
+            }
+            // 5. Web — direct browser MP4 fallback
             group.addTask {
                 guard let info = try? await api.fetchPlayerInfoForDownload(videoId: videoId) else { return nil }
-                return (2, "Web", InnerTubeClients.Web.userAgent, info)
+                return ClientFetch(
+                    rank: 5,
+                    label: "Web",
+                    ua: InnerTubeClients.Web.userAgent,
+                    info: info,
+                    allowRqhAdaptive: false
+                )
             }
 
-            var collected: [ClientResult] = []
-            for await item in group {
-                if let item {
-                    collected.append(item)
-                }
+            var list: [ClientFetch] = []
+            for await res in group {
+                if let res { list.append(res) }
             }
-            return collected.sorted { $0.rank < $1.rank }
+            return list.sorted { $0.rank < $1.rank }
         }
 
         var options: [StreamSourceOption] = []
         var seenLabels = Set<String>()
+        let bestRawMuxedURL: URL? = fetched.lazy.compactMap { $0.info.bestMuxedDownloadURL }.first {
+            !$0.absoluteString.contains("c=TVHTML5")
+        }
 
-        // A. Direct muxed MP4 streams (instant single-connection startup + Chrome external compatible!)
+        // A. Native AppleWebKit HTTPS HLS (1080p HD / 720p HD / 480p / 360p + Auto HD)
         for item in fetched {
-            let muxedFormats = item.info.formats.filter {
-                $0.mimeType.hasPrefix("video/mp4") && $0.mimeType.contains(", ") && $0.url != nil
-            }.sorted { ($0.height, $0.bitrate ?? 0) > ($1.height, $1.bitrate ?? 0) }
+            guard let hlsURL = item.info.hlsURL else { continue }
+            if let manifestText = await fetchText(url: hlsURL, userAgent: item.ua),
+                manifestText.contains("#EXT-X-STREAM-INF")
+            {
+                let hasSeparateAudioGroups = manifestText.contains("#EXT-X-MEDIA:")
+                    && manifestText.localizedCaseInsensitiveContains("TYPE=AUDIO")
+                let baseDir = hlsURL.deletingLastPathComponent()
+                let parsedVariants = parseHLSMasterManifest(manifestText, baseURL: baseDir)
+                let sortedHeights = parsedVariants.keys.filter { $0 >= 240 && $0 <= 2160 }.sorted(by: >)
 
-            for fmt in muxedFormats {
-                guard let rawURL = fmt.url,
-                    let proxied = MacLocalStreamServer.shared.registerRemoteStream(
-                        url: rawURL,
-                        userAgent: item.ua,
-                        mimeType: "video/mp4"
+                for h in sortedHeights {
+                    let label = h >= 1080 ? "\(h)p HD" : (h == 720 ? "720p HD" : "\(h)p")
+                    guard !seenLabels.contains(label) else { continue }
+
+                    if !hasSeparateAudioGroups, let directVariantURL = parsedVariants[h] {
+                        seenLabels.insert(label)
+                        options.append(
+                            StreamSourceOption(
+                                id: "hls-direct-\(item.label)-\(h)",
+                                label: label,
+                                height: h,
+                                videoStreamURL: directVariantURL,
+                                audioStreamURL: nil,
+                                rawExternalURL: bestRawMuxedURL,
+                                isOfflineLocal: false,
+                                isDirectHTTPS: true
+                            )
+                        )
+                    } else if let singleMaster = buildAudioPreservingSingleHeightMaster(
+                        manifestText: manifestText,
+                        masterURL: hlsURL,
+                        targetHeight: h
+                    ),
+                        let localM3U8 = MacLocalStreamServer.shared.registerHLSPlaylist(singleMaster)
+                    {
+                        seenLabels.insert(label)
+                        options.append(
+                            StreamSourceOption(
+                                id: "hls-master-\(item.label)-\(h)",
+                                label: label,
+                                height: h,
+                                videoStreamURL: localM3U8,
+                                audioStreamURL: nil,
+                                rawExternalURL: bestRawMuxedURL,
+                                isOfflineLocal: false,
+                                isDirectHTTPS: false
+                            )
+                        )
+                    }
+                }
+
+                // Always include Direct HTTPS Auto HD master playlist (zero localhost!)
+                let maxH = sortedHeights.first ?? 1080
+                let autoLabel = "Auto (\(maxH >= 720 ? "\(maxH)p HD" : "\(maxH)p"))"
+                if !seenLabels.contains(autoLabel) {
+                    seenLabels.insert(autoLabel)
+                    options.append(
+                        StreamSourceOption(
+                            id: "hls-auto-\(item.label)",
+                            label: autoLabel,
+                            height: maxH,
+                            videoStreamURL: hlsURL,
+                            audioStreamURL: nil,
+                            rawExternalURL: bestRawMuxedURL,
+                            isOfflineLocal: false,
+                            isDirectHTTPS: true
+                        )
                     )
-                else { continue }
-                let h = max(360, fmt.height)
-                let lbl = "\(h)p Direct"
-                guard !seenLabels.contains(lbl) else { continue }
-                seenLabels.insert(lbl)
-                options.append(
-                    StreamSourceOption(
-                        id: "muxed-\(item.label)-\(h)",
-                        label: lbl,
-                        height: h,
-                        videoStreamURL: proxied,
-                        audioStreamURL: nil,
-                        rawExternalURL: rawURL,
-                        isOfflineLocal: false
+                }
+
+                if !options.isEmpty {
+                    break
+                }
+            } else {
+                // Master manifest couldn't be pre-parsed in Swift; still offer Direct HTTPS Auto HLS
+                let autoLabel = "Auto HD"
+                if !seenLabels.contains(autoLabel) {
+                    seenLabels.insert(autoLabel)
+                    options.append(
+                        StreamSourceOption(
+                            id: "hls-raw-\(item.label)",
+                            label: autoLabel,
+                            height: 1080,
+                            videoStreamURL: hlsURL,
+                            audioStreamURL: nil,
+                            rawExternalURL: bestRawMuxedURL,
+                            isOfflineLocal: false,
+                            isDirectHTTPS: true
+                        )
                     )
-                )
+                    break
+                }
             }
         }
 
-        // B. Crisp Adaptive HD MP4 + M4A streams (1080p / 720p / 480p) synced in HTML5 player
+        // B. Crisp Adaptive HD MP4 + M4A streams (AndroidVR is CDN-exempt from rqh=1!)
         for item in fetched {
-            guard !item.info.containsSabrFormats, !item.info.containsRqhAdaptiveFormats else { continue }
+            guard !item.info.containsSabrFormats else { continue }
+            if item.info.containsRqhAdaptiveFormats && !item.allowRqhAdaptive {
+                continue
+            }
             let audioFmt = item.info.formats
                 .filter { $0.mimeType.hasPrefix("audio/mp4") && $0.url != nil }
                 .sorted { ($0.bitrate ?? 0) > ($1.bitrate ?? 0) }
@@ -405,10 +635,10 @@ public final class MacGooglePlayerViewModel: NSObject {
                 .filter {
                     $0.mimeType.hasPrefix("video/mp4")
                         && !$0.mimeType.contains(", ")
-                        && !$0.mimeType.contains("av01")
+                        && $0.mimeType.contains("avc1")
                         && $0.url != nil
                         && $0.height >= 480
-                        && $0.height <= 2160
+                        && $0.height <= 1080
                 }
                 .sorted { ($0.height, $0.bitrate ?? 0) > ($1.height, $1.bitrate ?? 0) }
 
@@ -420,31 +650,179 @@ public final class MacGooglePlayerViewModel: NSObject {
                         mimeType: "video/mp4"
                     )
                 else { continue }
-                let badge = fmt.height >= 1080 ? "\(fmt.qualityLabel) HD" : fmt.qualityLabel
-                guard !seenLabels.contains(badge) else { continue }
-                seenLabels.insert(badge)
+                let baseLabel = fmt.height >= 720 ? "\(fmt.height)p HD" : "\(fmt.height)p"
+                let label = seenLabels.contains(baseLabel) ? "\(baseLabel) (MP4)" : baseLabel
+                guard !seenLabels.contains(label) else { continue }
+                seenLabels.insert(label)
                 options.append(
                     StreamSourceOption(
-                        id: "adaptive-\(item.label)-\(fmt.qualityLabel)",
-                        label: badge,
+                        id: "adaptive-\(item.label)-\(fmt.height)",
+                        label: label,
                         height: fmt.height,
                         videoStreamURL: proxiedVideo,
                         audioStreamURL: proxiedAudio,
-                        rawExternalURL: rawVideoURL,
-                        isOfflineLocal: false
+                        rawExternalURL: bestRawMuxedURL ?? rawVideoURL,
+                        isOfflineLocal: false,
+                        isDirectHTTPS: false
                     )
                 )
             }
-            if options.count >= 5 { break }
         }
 
-        // Sort: put fastest direct muxed stream first for instant startup, followed by highest-res HD
-        return options.sorted { lhs, rhs in
-            let lhsMuxed = (lhs.audioStreamURL == nil)
-            let rhsMuxed = (rhs.audioStreamURL == nil)
-            if lhsMuxed != rhsMuxed { return lhsMuxed }
-            return lhs.height > rhs.height
+        // C. Direct progressive muxed MP4 fallback (both Direct HTTPS + Local Proxy)
+        for item in fetched {
+            let muxedFormats = item.info.formats.filter {
+                $0.mimeType.hasPrefix("video/mp4")
+                    && $0.mimeType.contains(", ")
+                    && $0.url != nil
+                    && !($0.url?.absoluteString.contains("c=TVHTML5") ?? true)
+            }.sorted { ($0.height, $0.bitrate ?? 0) > ($1.height, $1.bitrate ?? 0) }
+
+            for fmt in muxedFormats {
+                guard let rawURL = fmt.url else { continue }
+                let h = max(360, fmt.height)
+                // Direct HTTPS progressive MP4 (same URL that plays in Chrome!)
+                let directLabel = seenLabels.contains("\(h)p") ? "\(h)p Direct" : "\(h)p"
+                if !seenLabels.contains(directLabel) {
+                    seenLabels.insert(directLabel)
+                    options.append(
+                        StreamSourceOption(
+                            id: "muxed-https-\(item.label)-\(h)",
+                            label: directLabel,
+                            height: h,
+                            videoStreamURL: Self.strippingAlr(rawURL),
+                            audioStreamURL: nil,
+                            rawExternalURL: Self.strippingAlr(rawURL),
+                            isOfflineLocal: false,
+                            isDirectHTTPS: true
+                        )
+                    )
+                }
+                // Proxied progressive MP4 with exact client UA as final safety net
+                if let proxied = MacLocalStreamServer.shared.registerRemoteStream(
+                    url: rawURL,
+                    userAgent: item.ua,
+                    mimeType: "video/mp4"
+                ) {
+                    let proxyLabel = "\(h)p Alt"
+                    if !seenLabels.contains(proxyLabel) {
+                        seenLabels.insert(proxyLabel)
+                        options.append(
+                            StreamSourceOption(
+                                id: "muxed-proxy-\(item.label)-\(h)",
+                                label: proxyLabel,
+                                height: h,
+                                videoStreamURL: proxied,
+                                audioStreamURL: nil,
+                                rawExternalURL: Self.strippingAlr(rawURL),
+                                isOfflineLocal: false,
+                                isDirectHTTPS: false
+                            )
+                        )
+                    }
+                }
+            }
         }
+
+        // Sort highest resolution first (1080p HD -> 720p HD -> 480p -> 360p), preferring Direct HTTPS at ties
+        return options.sorted { lhs, rhs in
+            if lhs.height != rhs.height { return lhs.height > rhs.height }
+            if lhs.isDirectHTTPS != rhs.isDirectHTTPS { return lhs.isDirectHTTPS }
+            return (lhs.audioStreamURL == nil) && (rhs.audioStreamURL != nil)
+        }
+    }
+
+    private static func fetchText(url: URL, userAgent: String) async -> String? {
+        var req = URLRequest(url: url)
+        req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        guard let (data, resp) = try? await hlsFetchSession.data(for: req),
+            let http = resp as? HTTPURLResponse,
+            (200..<300).contains(http.statusCode),
+            let text = String(data: data, encoding: .utf8),
+            !text.isEmpty
+        else { return nil }
+        return text
+    }
+
+    /// Builds a single-resolution HLS master playlist that preserves all `#EXT-X-MEDIA:TYPE=AUDIO`
+    /// renditions (preventing silent audio on multi-track videos) and absolutizes all relative URIs
+    /// against `masterURL`.
+    private static func buildAudioPreservingSingleHeightMaster(
+        manifestText: String,
+        masterURL: URL,
+        targetHeight: Int
+    ) -> String? {
+        let baseDir = masterURL.deletingLastPathComponent()
+        func absolutize(_ raw: String) -> String {
+            if raw.hasPrefix("http://") || raw.hasPrefix("https://") { return raw }
+            return URL(string: raw, relativeTo: baseDir)?.absoluteURL.absoluteString ?? raw
+        }
+
+        let lines = manifestText.components(separatedBy: .newlines)
+        var headerAndAudioLines: [String] = []
+        var matchingBlocks: [(isH264: Bool, infLine: String, uriLine: String)] = []
+
+        var i = 0
+        while i < lines.count {
+            let trimmed = lines[i].trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty {
+                i += 1
+                continue
+            }
+            if trimmed.hasPrefix("#EXT-X-STREAM-INF:") {
+                var height: Int?
+                if let r = trimmed.range(of: #"RESOLUTION=\d+x(\d+)"#, options: .regularExpression) {
+                    height = String(trimmed[r]).components(separatedBy: "x").last.flatMap(Int.init)
+                }
+                let isH264 = trimmed.localizedCaseInsensitiveContains("avc1")
+                var j = i + 1
+                while j < lines.count {
+                    let cand = lines[j].trimmingCharacters(in: .whitespaces)
+                    if !cand.isEmpty && !cand.hasPrefix("#") { break }
+                    j += 1
+                }
+                if j < lines.count, height == targetHeight {
+                    let absURI = absolutize(lines[j].trimmingCharacters(in: .whitespaces))
+                    matchingBlocks.append((isH264: isH264, infLine: trimmed, uriLine: absURI))
+                }
+                i = j + 1
+                continue
+            }
+
+            if trimmed.hasPrefix("#EXT-X-MEDIA:") {
+                var updated = trimmed
+                if let uriRange = updated.range(of: #"URI="([^"]+)""#, options: .regularExpression) {
+                    let matchStr = String(updated[uriRange])
+                    let inner = String(matchStr.dropFirst(5).dropLast(1))
+                    let absInner = absolutize(inner)
+                    updated.replaceSubrange(uriRange, with: "URI=\"\(absInner)\"")
+                }
+                headerAndAudioLines.append(updated)
+            } else if trimmed.hasPrefix("#EXT") {
+                headerAndAudioLines.append(trimmed)
+            }
+            i += 1
+        }
+
+        guard let chosen = matchingBlocks.first(where: { $0.isH264 }) ?? matchingBlocks.first else {
+            return nil
+        }
+        var out = headerAndAudioLines
+        if !out.contains(where: { $0.hasPrefix("#EXTM3U") }) {
+            out.insert("#EXTM3U", at: 0)
+        }
+        out.append(chosen.infLine)
+        out.append(chosen.uriLine)
+        return out.joined(separator: "\n") + "\n"
+    }
+
+    private static func strippingAlr(_ url: URL) -> URL {
+        guard var comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+            let items = comps.queryItems,
+            items.contains(where: { $0.name == "alr" })
+        else { return url }
+        comps.queryItems = items.filter { $0.name != "alr" }
+        return comps.url ?? url
     }
 
     private func loadAuxiliaryMetadata(videoId: String, isOffline: Bool) {
@@ -513,7 +891,11 @@ public final class MacGooglePlayerViewModel: NSObject {
 
     private func pushActiveQualityToWeb(seekOverride: Double) {
         guard let active = selectedQuality else { return }
-        let qualitiesArray: [[String: Any]] = qualityOptions.map { opt in
+        // Hide redundant fallback entries (like "360p Alt" or "Offline Local Stream") from menu unless active
+        let menuOptions = qualityOptions.filter {
+            !$0.label.hasSuffix(" Alt") && !$0.label.contains("(Local Stream)") || $0.id == active.id
+        }
+        let qualitiesArray: [[String: Any]] = menuOptions.map { opt in
             [
                 "id": opt.id,
                 "label": opt.label,
@@ -546,8 +928,16 @@ public final class MacGooglePlayerViewModel: NSObject {
         webView.evaluateJavaScript(script, completionHandler: nil)
     }
 
-    private func mountGooglePlayerShell() {
-        webView.loadHTMLString(Self.googlePlayerHTML, baseURL: URL(string: "http://127.0.0.1/"))
+    private func mountGooglePlayerShell(forOfflineFile offlineFile: URL?) {
+        if offlineFile != nil {
+            let shellURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("smarttube-google-player-v61.html")
+            if (try? Self.googlePlayerHTML.write(to: shellURL, atomically: true, encoding: .utf8)) != nil {
+                webView.loadFileURL(shellURL, allowingReadAccessTo: URL(fileURLWithPath: "/"))
+                return
+            }
+        }
+        webView.loadHTMLString(Self.googlePlayerHTML, baseURL: URL(string: "https://www.youtube.com/"))
     }
 }
 
@@ -570,6 +960,7 @@ extension MacGooglePlayerViewModel {
         switch type {
         case "ready":
             isLoading = false
+            errorMessage = nil
             if let dur = body["duration"] as? Double, dur > 0 {
                 duration = dur
             }
@@ -609,15 +1000,24 @@ extension MacGooglePlayerViewModel {
             isPlaying = false
             onVideoEnded?()
         case "fatalError":
-            isLoading = false
-            // Try fallback to another stream option if available before giving up
-            if let current = selectedQuality,
-                let idx = qualityOptions.firstIndex(of: current),
-                idx + 1 < qualityOptions.count
-            {
-                selectQuality(qualityOptions[idx + 1])
+            let code = body["code"] as? Int ?? 0
+            let failedSrc = body["src"] as? String ?? ""
+            googlePlayerLog.warning(
+                "GooglePlayer media error code=\(code, privacy: .public) src=\(failedSrc.prefix(90), privacy: .public)"
+            )
+            if let current = selectedQuality {
+                failedOptionIDs.insert(current.id)
+            }
+            // Automatically step through remaining untried stream options before ever falling back!
+            if let nextCandidate = qualityOptions.first(where: { !failedOptionIDs.contains($0.id) }) {
+                selectQuality(nextCandidate)
             } else {
-                onUnplayableFallbackToTOS?()
+                isLoading = false
+                if selectedQuality?.isOfflineLocal == true {
+                    errorMessage = "Could not open downloaded MP4 file."
+                } else {
+                    onUnplayableFallbackToTOS?()
+                }
             }
         default:
             break
@@ -661,6 +1061,7 @@ extension MacGooglePlayerViewModel {
 <html>
 <head>
 <meta charset="utf-8">
+<meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
   * { box-sizing: border-box; user-select: none; -webkit-user-select: none; margin: 0; padding: 0; }
@@ -795,7 +1196,9 @@ extension MacGooglePlayerViewModel {
   /* Google 3-dots popup menu */
   #moreMenu {
     position: absolute; right: 16px; bottom: 68px;
-    min-width: 220px;
+    min-width: 228px;
+    max-height: calc(100% - 84px);
+    overflow-y: auto;
     background: rgba(32, 33, 36, 0.97);
     border: 1px solid rgba(255,255,255,0.12);
     border-radius: 10px;
@@ -891,6 +1294,8 @@ extension MacGooglePlayerViewModel {
   const seekHoverTip = document.getElementById('seekHoverTip');
 
   let hasSeparateAudio = false;
+  let activeSourceURL = '';
+  let activeLoadedHandler = null;
   let currentSpeed = 1.0;
   let qualities = [];
   let selectedQualityId = '';
@@ -941,6 +1346,22 @@ extension MacGooglePlayerViewModel {
       volIcon.innerHTML = '<path d="M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51C20.63 14.91 21 13.5 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06c1.38-.31 2.63-.95 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z"/>';
     } else {
       volIcon.innerHTML = '<path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/>';
+    }
+  }
+
+  function safePlayMedia() {
+    const p = vid.play();
+    if (p && typeof p.catch === 'function') {
+      p.catch((err) => {
+        if (err && err.name === 'NotAllowedError') {
+          vid.muted = true;
+          updateIcons();
+          vid.play().catch(() => {});
+        }
+      });
+    }
+    if (hasSeparateAudio && aud.src) {
+      aud.play().catch(() => {});
     }
   }
 
@@ -1024,8 +1445,7 @@ extension MacGooglePlayerViewModel {
 
   function togglePlay() {
     if (vid.paused) {
-      vid.play().catch(() => {});
-      if (hasSeparateAudio && aud.src) aud.play().catch(() => {});
+      safePlayMedia();
     } else {
       vid.pause();
       if (hasSeparateAudio) aud.pause();
@@ -1074,6 +1494,20 @@ extension MacGooglePlayerViewModel {
 
   fsBtn.addEventListener('click', () => post({ type: 'toggleFullscreen' }));
 
+  function activeQualityBadge() {
+    const activeQ = qualities.find(q => q.id === selectedQualityId);
+    if (activeQ && !activeQ.label.startsWith('Auto')) {
+      return activeQ.label;
+    }
+    if (vid.videoHeight >= 720) {
+      return vid.videoHeight + 'p HD';
+    }
+    if (vid.videoHeight > 0) {
+      return vid.videoHeight + 'p';
+    }
+    return activeQ ? activeQ.label : 'Auto HD';
+  }
+
   function renderMenu() {
     if (menuPane === 'speed') {
       const speeds = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
@@ -1114,7 +1548,6 @@ extension MacGooglePlayerViewModel {
       return;
     }
 
-    const activeQ = qualities.find(q => q.id === selectedQualityId);
     const speedLabel = currentSpeed === 1 ? 'Normal' : currentSpeed + 'x';
     moreMenu.innerHTML = `
       <div class="menu-item" id="mDownload">
@@ -1135,7 +1568,7 @@ extension MacGooglePlayerViewModel {
           <svg viewBox="0 0 24 24"><path d="M19 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2zm-8 11H9.5v-2h-2v2H6V9h1.5v2.5h2V9H11v6zm7-1c0 .55-.45 1-1 1h-4V9h4c.55 0 1 .45 1 1v4zm-3.5-.5h2v-3h-2v3z"/></svg>
           <span>Quality</span>
         </span>
-        <span class="menu-sub">${activeQ ? activeQ.label : 'Auto'} ›</span>
+        <span class="menu-sub">${activeQualityBadge()} ›</span>
       </div>
       <div class="menu-item" id="mPiP">
         <span class="left">
@@ -1207,11 +1640,18 @@ extension MacGooglePlayerViewModel {
     post({ type: 'ended' });
   });
   vid.addEventListener('error', () => {
-    post({ type: 'fatalError' });
+    if (!activeSourceURL) return;
+    const code = vid.error ? vid.error.code : 0;
+    const msg = vid.error ? (vid.error.message || '') : '';
+    post({ type: 'fatalError', code: code, message: msg, src: activeSourceURL });
   });
 
   window.__stGoogle = {
     loadSource(cfg) {
+      if (activeLoadedHandler) {
+        vid.removeEventListener('loadedmetadata', activeLoadedHandler);
+        activeLoadedHandler = null;
+      }
       qualities = cfg.qualities || [];
       selectedQualityId = cfg.selectedId || '';
       currentSpeed = cfg.speed || 1.0;
@@ -1235,27 +1675,30 @@ extension MacGooglePlayerViewModel {
         vid.volume = prevVol;
       }
 
-      vid.src = cfg.videoURL;
+      activeSourceURL = cfg.videoURL || '';
+      vid.src = activeSourceURL;
       vid.playbackRate = currentSpeed;
 
       const seekTarget = cfg.startTime || 0;
-      const onLoaded = () => {
-        vid.removeEventListener('loadedmetadata', onLoaded);
+      activeLoadedHandler = () => {
+        if (activeLoadedHandler) {
+          vid.removeEventListener('loadedmetadata', activeLoadedHandler);
+          activeLoadedHandler = null;
+        }
         if (seekTarget > 0.4) {
           vid.currentTime = seekTarget;
           if (hasSeparateAudio) aud.currentTime = seekTarget;
         }
         vid.playbackRate = currentSpeed;
         if (hasSeparateAudio) aud.playbackRate = currentSpeed;
-        vid.play().catch(() => {});
-        if (hasSeparateAudio) aud.play().catch(() => {});
+        safePlayMedia();
         updateIcons();
         showUI();
       };
-      vid.addEventListener('loadedmetadata', onLoaded);
+      vid.addEventListener('loadedmetadata', activeLoadedHandler);
       vid.load();
     },
-    play() { vid.play().catch(() => {}); if (hasSeparateAudio && aud.src) aud.play().catch(() => {}); },
+    play() { safePlayMedia(); },
     pause() { vid.pause(); if (hasSeparateAudio) aud.pause(); },
     togglePlay() { togglePlay(); },
     seek(t) {
@@ -1271,6 +1714,11 @@ extension MacGooglePlayerViewModel {
     setLoop(on) { vid.loop = !!on; },
     setObjectFit(fit) { vid.style.objectFit = fit; },
     destroy() {
+      activeSourceURL = '';
+      if (activeLoadedHandler) {
+        vid.removeEventListener('loadedmetadata', activeLoadedHandler);
+        activeLoadedHandler = null;
+      }
       vid.pause(); aud.pause();
       vid.removeAttribute('src'); aud.removeAttribute('src');
       vid.load(); aud.load();

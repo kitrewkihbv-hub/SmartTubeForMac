@@ -257,16 +257,33 @@ public final class MacPlayerCoordinator {
         lastAuthToken = authToken
         lastSAPISID = sapisid
 
-        let isLocalOfflineVideo = (video.localFileURL != nil)
+        var effectiveVideo = video
+        if let localURL = effectiveVideo.localFileURL {
+            let size = (try? FileManager.default.attributesOfItem(atPath: localURL.path)[.size] as? Int64) ?? 0
+            if size < 4096 {
+                let head = (try? FileHandle(forReadingFrom: localURL).read(upToCount: 32)) ?? Data()
+                let prefix = String(data: head, encoding: .utf8) ?? ""
+                if size == 0 || prefix.hasPrefix("http") {
+                    #if ENABLE_DOWNLOADS
+                    DownloadStore.shared.remove(videoId: effectiveVideo.id)
+                    #endif
+                    effectiveVideo.localFileURL = nil
+                    #if ENABLE_DOWNLOADS
+                    VideoDownloadService.shared.download(video: effectiveVideo)
+                    #endif
+                }
+            }
+        }
+        let isLocalOfflineVideo = (effectiveVideo.localFileURL != nil)
         if !forceBuiltIn && !isLocalOfflineVideo && settings.macExternalPlayer != .builtIn {
             if isActivelyPlaying {
                 togglePlayPause()
             }
-            _ = Self.openInExternalPlayer(settings.macExternalPlayer, videoId: video.id, timestamp: 0)
+            _ = Self.openInExternalPlayer(settings.macExternalPlayer, videoId: effectiveVideo.id, timestamp: 0)
             return
         }
 
-        if currentVideo?.id == video.id,
+        if currentVideo?.id == effectiveVideo.id,
             !isLocalOfflineVideo,
             tosVM != nil || googleVM != nil || avVM != nil
         {
@@ -278,7 +295,7 @@ public final class MacPlayerCoordinator {
             return
         }
 
-        if pushHistory, let previous = currentVideo, previous.id != video.id {
+        if pushHistory, let previous = currentVideo, previous.id != effectiveVideo.id {
             historyStack.append(previous)
             if historyStack.count > 30 {
                 historyStack.removeFirst()
@@ -287,7 +304,7 @@ public final class MacPlayerCoordinator {
 
         tearDownEngines()
 
-        currentVideo = video
+        currentVideo = effectiveVideo
         watchDetails = nil
         returnDislikes = nil
         isFullWindowCinema = false
@@ -298,7 +315,7 @@ public final class MacPlayerCoordinator {
         let useTOS = isLocalOfflineVideo ? false : settings.useTOSPlayerOnMac
         startEngine(
             useTOS: useTOS,
-            video: video,
+            video: effectiveVideo,
             startTime: 0,
             api: api,
             settings: settings,
@@ -306,7 +323,7 @@ public final class MacPlayerCoordinator {
             sapisid: sapisid
         )
         if !isLocalOfflineVideo {
-            loadWatchMetadata(for: video, api: api, settings: settings)
+            loadWatchMetadata(for: effectiveVideo, api: api, settings: settings)
         }
         refreshQueueSnapshot()
     }
@@ -725,8 +742,21 @@ public final class MacPlayerCoordinator {
         if isActivelyPlaying { togglePlayPause() }
         if let api = lastAPI {
             let vid = video.id
+            let vTitle = displayTitle
             Task { @MainActor in
-                if let info = try? await api.fetchPlayerInfoForDownload(videoId: vid),
+                if let vrInfo = try? await api.fetchPlayerInfoAndroidVR(videoId: vid),
+                    let hdVid = vrInfo.formats
+                        .filter({ $0.mimeType.hasPrefix("video/mp4") && !$0.mimeType.contains(", ") && $0.mimeType.contains("avc1") && $0.height >= 720 && $0.height <= 1080 && $0.url != nil })
+                        .sorted(by: { $0.height > $1.height }).first?.url,
+                    let hdAud = vrInfo.formats
+                        .filter({ $0.mimeType.hasPrefix("audio/mp4") && $0.url != nil })
+                        .sorted(by: { ($0.bitrate ?? 0) > ($1.bitrate ?? 0) }).first?.url,
+                    let pVid = MacLocalStreamServer.shared.registerRemoteStream(url: hdVid, userAgent: InnerTubeClients.AndroidVR.userAgent, mimeType: "video/mp4"),
+                    let pAud = MacLocalStreamServer.shared.registerRemoteStream(url: hdAud, userAgent: InnerTubeClients.AndroidVR.userAgent, mimeType: "audio/mp4"),
+                    let hdPage = MacLocalStreamServer.shared.registerBrowserHDPlayerPage(title: vTitle, videoURL: pVid, audioURL: pAud)
+                {
+                    _ = MacGooglePlayerViewModel.openURLPreferringGoogleChrome(hdPage)
+                } else if let info = try? await api.fetchPlayerInfoForDownload(videoId: vid),
                     let directURL = info.bestMuxedDownloadURL
                 {
                     _ = MacGooglePlayerViewModel.openURLPreferringGoogleChrome(directURL)

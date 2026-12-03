@@ -281,41 +281,76 @@ public final class VideoDownloadService {
     }
 
     #if os(macOS)
-    /// macOS offline downloader: saves crisp HD MP4 directly into `DownloadStore.shared`
-    /// (`~/Documents/SmartTubeDownloads/<videoId>.mp4`) with live byte progress and zero Photos prompt.
+    /// macOS offline downloader: saves crisp 1080p / 720p HD MP4 directly into `DownloadStore.shared`
+    /// (`~/Documents/SmartTubeDownloads/<videoId>.mp4`) with live byte progress and track validation.
     private func performMacDownload(video: Video) async throws {
         state = .fetching
 
-        // Race Android + AndroidVR + Web clients for fastest stream metadata
-        let candidates: [(String, String, () async throws -> PlayerInfo)] = [
-            (
-                "Android", InnerTubeClients.Android.userAgent,
-                { [self] in try await api.fetchPlayerInfoAndroid(videoId: video.id) }
-            ),
-            (
-                "AndroidVR", InnerTubeClients.AndroidVR.userAgent,
-                { [self] in try await api.fetchPlayerInfoAndroidVR(videoId: video.id) }
-            ),
-            (
-                "Web", InnerTubeClients.Web.userAgent,
-                { [self] in try await api.fetchPlayerInfoForDownload(videoId: video.id) }
-            ),
-        ]
-
-        var resolvedInfos: [(label: String, ua: String, info: PlayerInfo)] = []
-        for (label, ua, fetch) in candidates {
-            if let info = try? await fetch() {
-                resolvedInfos.append((label, ua, info))
-                // Stop early as soon as we have an HD adaptive pair or muxed MP4
-                if Self.bestCompatibleAdaptivePair(from: info) != nil || info.bestMuxedDownloadURL != nil {
-                    break
-                }
-            }
+        struct MacDownloadCandidate: @unchecked Sendable {
+            let rank: Int
+            let label: String
+            let ua: String
+            let info: PlayerInfo
+            let allowRqhExempt: Bool
         }
 
-        // 1. Prefer crisp HD H.264 (up to 1080p) + AAC adaptive lossless passthrough merge
+        // Fetch AndroidVR (1080p/720p HD rqh=1-exempt!), Android, and Web in parallel so we never
+        // stop early at a 360p stream when 1080p/720p HD is available!
+        let resolvedInfos: [MacDownloadCandidate] = await withTaskGroup(of: MacDownloadCandidate?.self) { group in
+            group.addTask { [api] in
+                guard let info = try? await api.fetchPlayerInfoAndroidVR(videoId: video.id) else { return nil }
+                return MacDownloadCandidate(
+                    rank: 0,
+                    label: "AndroidVR",
+                    ua: InnerTubeClients.AndroidVR.userAgent,
+                    info: info,
+                    allowRqhExempt: true
+                )
+            }
+            group.addTask { [api] in
+                guard let info = try? await api.fetchPlayerInfo(videoId: video.id) else { return nil }
+                return MacDownloadCandidate(
+                    rank: 1,
+                    label: "iOS",
+                    ua: InnerTubeClients.iOS.userAgent,
+                    info: info,
+                    allowRqhExempt: false
+                )
+            }
+            group.addTask { [api] in
+                guard let info = try? await api.fetchPlayerInfoAndroid(videoId: video.id) else { return nil }
+                return MacDownloadCandidate(
+                    rank: 2,
+                    label: "Android",
+                    ua: InnerTubeClients.Android.userAgent,
+                    info: info,
+                    allowRqhExempt: false
+                )
+            }
+            group.addTask { [api] in
+                guard let info = try? await api.fetchPlayerInfoForDownload(videoId: video.id) else { return nil }
+                return MacDownloadCandidate(
+                    rank: 3,
+                    label: "Web",
+                    ua: InnerTubeClients.Web.userAgent,
+                    info: info,
+                    allowRqhExempt: false
+                )
+            }
+
+            var list: [MacDownloadCandidate] = []
+            for await item in group {
+                if let item { list.append(item) }
+            }
+            return list.sorted { $0.rank < $1.rank }
+        }
+
+        // 1. Prefer crisp HD H.264 (1080p / 720p) + AAC adaptive lossless passthrough merge
         for entry in resolvedInfos {
-            if let pair = Self.bestCompatibleAdaptivePair(from: entry.info) {
+            if let pair = Self.bestCompatibleAdaptivePair(
+                from: entry.info,
+                allowRqhExempt: entry.allowRqhExempt
+            ) {
                 downloadLog.notice("[macDownload] \(entry.label) HD adaptive merge (\(pair.height)p) for \(video.id)")
                 state = .downloading(progress: 0.02)
                 let vidTemp = FileManager.default.temporaryDirectory
@@ -344,7 +379,9 @@ public final class VideoDownloadService {
                         videoFile: vidTemp,
                         audioFile: audTemp,
                         videoId: video.id
-                    ) {
+                    ),
+                        await Self.isValidPlayableMP4(merged)
+                    {
                         let enriched = Self.enrichedMetadataVideo(base: video, info: entry.info)
                         storeInDownloadStore(video: enriched, mergedFileURL: merged)
                         try? FileManager.default.removeItem(at: merged)
@@ -355,9 +392,11 @@ public final class VideoDownloadService {
             }
         }
 
-        // 2. Fallback: direct muxed MP4 stream (itag 18/22)
+        // 2. Fallback: direct muxed MP4 stream (validated to ensure real video track, never a text redirect)
         for entry in resolvedInfos {
-            if let muxedURL = entry.info.bestMuxedDownloadURL {
+            if let muxedURL = entry.info.bestMuxedDownloadURL,
+                !muxedURL.absoluteString.contains("c=TVHTML5")
+            {
                 downloadLog.notice("[macDownload] \(entry.label) muxed MP4 fallback for \(video.id)")
                 let rawTemp = FileManager.default.temporaryDirectory
                     .appendingPathComponent("\(video.id)-mac-muxed.mp4")
@@ -374,13 +413,18 @@ public final class VideoDownloadService {
                         videoId: video.id,
                         suffix: "mac"
                     )) ?? rawTemp
-                    let enriched = Self.enrichedMetadataVideo(base: video, info: entry.info)
-                    storeInDownloadStore(video: enriched, mergedFileURL: finalTemp)
+                    if await Self.isValidPlayableMP4(finalTemp) {
+                        let enriched = Self.enrichedMetadataVideo(base: video, info: entry.info)
+                        storeInDownloadStore(video: enriched, mergedFileURL: finalTemp)
+                        if finalTemp != rawTemp {
+                            try? FileManager.default.removeItem(at: finalTemp)
+                        }
+                        state = .done
+                        return
+                    }
                     if finalTemp != rawTemp {
                         try? FileManager.default.removeItem(at: finalTemp)
                     }
-                    state = .done
-                    return
                 }
             }
         }
@@ -393,31 +437,41 @@ public final class VideoDownloadService {
     }
 
     private static func bestCompatibleAdaptivePair(
-        from info: PlayerInfo
+        from info: PlayerInfo,
+        allowRqhExempt: Bool = false
     ) -> (videoURL: URL, audioURL: URL, height: Int)? {
-        guard !info.containsSabrFormats, !info.containsRqhAdaptiveFormats else { return nil }
+        guard !info.containsSabrFormats else { return nil }
+        if info.containsRqhAdaptiveFormats && !allowRqhExempt { return nil }
         let audioCandidates = info.formats.filter {
             $0.mimeType.hasPrefix("audio/mp4") && $0.url != nil
         }.sorted { ($0.bitrate ?? 0) > ($1.bitrate ?? 0) }
         guard let bestAudioURL = audioCandidates.first?.url else { return nil }
 
-        // Prefer H.264 (avc1) up to 1080p for universal MP4 container compatibility & fast muxing
+        // Prefer H.264 (avc1) 1080p / 720p HD for universal MP4 container compatibility & fast muxing
         let videoOnly = info.formats.filter {
             $0.mimeType.hasPrefix("video/mp4") && !$0.mimeType.contains(", ") && $0.url != nil
         }
         let h264HD = videoOnly
-            .filter { $0.mimeType.contains("avc1") && $0.height <= 1080 }
+            .filter { $0.mimeType.contains("avc1") && $0.height >= 480 && $0.height <= 1080 }
             .sorted { ($0.height, $0.bitrate ?? 0) > ($1.height, $1.bitrate ?? 0) }
         if let top = h264HD.first, let vURL = top.url {
             return (vURL, bestAudioURL, top.height)
         }
         let anyMP4 = videoOnly
-            .filter { !$0.mimeType.contains("av01") && $0.height <= 1080 }
+            .filter { !$0.mimeType.contains("av01") && $0.height >= 480 && $0.height <= 1080 }
             .sorted { ($0.height, $0.bitrate ?? 0) > ($1.height, $1.bitrate ?? 0) }
         if let top = anyMP4.first, let vURL = top.url {
             return (vURL, bestAudioURL, top.height)
         }
         return nil
+    }
+
+    private nonisolated static func isValidPlayableMP4(_ fileURL: URL) async -> Bool {
+        let size = (try? FileManager.default.attributesOfItem(atPath: fileURL.path)[.size] as? Int64) ?? 0
+        guard size >= 8_192 else { return false }
+        let asset = AVURLAsset(url: fileURL)
+        let videoTracks = (try? await asset.loadTracks(withMediaType: .video)) ?? []
+        return !videoTracks.isEmpty
     }
 
     private static func enrichedMetadataVideo(base: Video, info: PlayerInfo) -> Video {
@@ -429,18 +483,58 @@ public final class VideoDownloadService {
         return v
     }
 
+    private nonisolated static func strippingAlrParameter(_ url: URL) -> URL {
+        guard var comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+            let items = comps.queryItems,
+            items.contains(where: { $0.name == "alr" })
+        else { return url }
+        comps.queryItems = items.filter { $0.name != "alr" }
+        return comps.url ?? url
+    }
+
     private func downloadFileWithProgress(
         url: URL,
         to destURL: URL,
         userAgent: String,
-        progressRange: ClosedRange<Double>
+        progressRange: ClosedRange<Double>,
+        redirectDepth: Int = 0
     ) async throws -> URL {
-        let req = Self.cdnRequest(for: url, userAgent: userAgent)
+        // IMPORTANT: Do NOT append `alr=yes`! On googlevideo.com, `alr=yes` returns a 200 OK
+        // `text/plain` body containing a redirect URL string instead of MP4 media bytes!
+        var req = URLRequest(url: Self.strippingAlrParameter(url))
+        req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue("*/*", forHTTPHeaderField: "Accept")
+        req.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+
         let (bytes, response) = try await Self.cdnSession.bytes(for: req)
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 200
+        let http = response as? HTTPURLResponse
+        let status = http?.statusCode ?? 200
         guard (200..<300).contains(status) else {
             throw URLError(.badServerResponse)
         }
+
+        let contentType = (http?.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+        if contentType.hasPrefix("text/plain"), redirectDepth < 3 {
+            var textData = Data()
+            for try await b in bytes {
+                textData.append(b)
+                if textData.count > 4096 { break }
+            }
+            if let nextStr = String(data: textData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                nextStr.hasPrefix("https://"),
+                let nextURL = URL(string: nextStr)
+            {
+                return try await downloadFileWithProgress(
+                    url: nextURL,
+                    to: destURL,
+                    userAgent: userAgent,
+                    progressRange: progressRange,
+                    redirectDepth: redirectDepth + 1
+                )
+            }
+            throw URLError(.cannotDecodeContentData)
+        }
+
         let expected = response.expectedContentLength
         try? FileManager.default.removeItem(at: destURL)
         FileManager.default.createFile(atPath: destURL.path, contents: nil)
@@ -473,7 +567,7 @@ public final class VideoDownloadService {
             try handle.write(contentsOf: buffer)
             received += Int64(buffer.count)
         }
-        guard received > 0 else {
+        guard received >= 8_192 else {
             throw URLError(.zeroByteResource)
         }
         state = .downloading(progress: progressRange.upperBound)

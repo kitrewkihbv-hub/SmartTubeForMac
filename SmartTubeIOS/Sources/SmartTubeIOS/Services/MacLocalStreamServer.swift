@@ -7,23 +7,29 @@ private let streamServerLog = Logger(subsystem: "com.void.smarttube.app", catego
 
 // MARK: - MacLocalStreamServer
 
-/// Lightweight loopback (`127.0.0.1`) HTTP/1.1 byte-range media proxy for `MacGooglePlayerViewModel`.
+/// Lightweight loopback (`127.0.0.1`) HTTP/1.1 media & HLS playlist server for `MacGooglePlayerViewModel`.
 ///
-/// Why this exists:
-/// 1. **Instant Direct Streaming (~300ms time-to-first-frame):** YouTube CDN URLs (`c=ANDROID`,
-///    `c=ANDROID_VR`, `c=WEB`) require the exact client `User-Agent` header + `alr=yes`. Direct
-///    `<video src="https://...googlevideo.com/...">` inside `WKWebView` sends Safari's UA and can
-///    hit HTTP 403 or slow probes. Proxying over `127.0.0.1` attaches the exact `User-Agent`,
-///    forwards `Range: bytes=...` (`206 Partial Content`) for instant timeline scrubbing, and
-///    streams bytes directly to `<video>` with zero buffering delay.
-/// 2. **Zero-Latency Offline Playback:** Streams downloaded `.mp4` files from `DownloadStore`
-///    with full `206 Partial Content` byte-range support and zero sandbox file-origin restrictions.
+/// Key guarantees:
+/// 1. **Graceful TCP `FIN` (NO premature `NWConnection.cancel()` `TCP RST`):**
+///    Sending `isComplete: true` with `.finalMessage` tells `Network.framework` to transmit
+///    all buffered response bytes followed by a clean TCP `FIN`. Calling `connection.cancel()`
+///    immediately after `.contentProcessed` sends an abortive `TCP RST` (`ECONNRESET` `-1005`)
+///    that breaks WebKit/CoreMedia's initial `Range: bytes=0-1` media probe. Instead, we wait
+///    for the client to close its end (or an idle timeout) before cleaning up.
+/// 2. **No `alr=yes` poisoning:** Never appends `alr=yes` (which causes `googlevideo.com` to
+///    return `200 OK text/plain` containing a redirect URL string instead of MP4 bytes), and
+///    automatically follows `text/plain` URL bodies if an upstream URL ever includes `alr=yes`.
+/// 3. **In-memory HLS `.m3u8` & Chrome HD Player hosting:** Serves audio-preserving single-height
+///    HLS manifests (`1080p HD`, `720p HD`, `480p`, `360p`) and a 1080p/720p HD browser player
+///    page when the user clicks "Open in Google Chrome".
 final class MacLocalStreamServer: @unchecked Sendable {
     static let shared = MacLocalStreamServer()
 
     enum StreamEntry: Sendable {
         case localFile(URL)
         case remote(url: URL, userAgent: String, mimeType: String)
+        case hlsManifest(String)
+        case htmlPage(String)
     }
 
     private let lock = NSLock()
@@ -36,7 +42,7 @@ final class MacLocalStreamServer: @unchecked Sendable {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 20
         cfg.timeoutIntervalForResource = 3600
-        cfg.httpMaximumConnectionsPerHost = 8
+        cfg.httpMaximumConnectionsPerHost = 12
         cfg.waitsForConnectivity = false
         return URLSession(configuration: cfg)
     }()
@@ -58,8 +64,64 @@ final class MacLocalStreamServer: @unchecked Sendable {
         guard ensureRunningPort() > 0 else { return nil }
         let token = UUID().uuidString.lowercased()
         let ext = mimeType.contains("audio") ? "m4a" : (mimeType.contains("webm") ? "webm" : "mp4")
-        store(token: token, entry: .remote(url: Self.withAlrYes(url), userAgent: userAgent, mimeType: mimeType))
+        store(token: token, entry: .remote(url: Self.strippingAlrParam(url), userAgent: userAgent, mimeType: mimeType))
         return URL(string: "http://127.0.0.1:\(currentPort)/stream/\(token).\(ext)")
+    }
+
+    func registerHLSPlaylist(_ manifestContent: String) -> URL? {
+        guard ensureRunningPort() > 0 else { return nil }
+        let token = UUID().uuidString.lowercased()
+        store(token: token, entry: .hlsManifest(manifestContent))
+        return URL(string: "http://127.0.0.1:\(currentPort)/hls/\(token).m3u8")
+    }
+
+    func registerBrowserHDPlayerPage(title: String, videoURL: URL, audioURL: URL?) -> URL? {
+        guard ensureRunningPort() > 0 else { return nil }
+        let token = UUID().uuidString.lowercased()
+        let escapedTitle = title
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+        let vStr = videoURL.absoluteString
+        let aStr = audioURL?.absoluteString ?? ""
+        let html = """
+        <!DOCTYPE html>
+        <html>
+        <head>
+        <meta charset="utf-8">
+        <meta name="referrer" content="no-referrer">
+        <title>\(escapedTitle)</title>
+        <style>
+          html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000; overflow: hidden; }
+          video { width: 100%; height: 100%; object-fit: contain; background: #000; outline: none; }
+        </style>
+        </head>
+        <body>
+        <video id="v" controls autoplay playsinline src="\(vStr)"></video>
+        \(aStr.isEmpty ? "" : "<audio id=\"a\" autoplay src=\"\(aStr)\" style=\"display:none\"></audio>")
+        <script>
+        (function() {
+          const v = document.getElementById('v');
+          const a = document.getElementById('a');
+          if (!a) return;
+          v.addEventListener('play', () => a.play().catch(() => {}));
+          v.addEventListener('pause', () => a.pause());
+          v.addEventListener('seeking', () => { a.currentTime = v.currentTime; });
+          v.addEventListener('ratechange', () => { a.playbackRate = v.playbackRate; });
+          v.addEventListener('volumechange', () => { a.volume = v.volume; a.muted = v.muted; v.muted = true; });
+          v.muted = true;
+          setInterval(() => {
+            if (!v.paused && Math.abs(v.currentTime - a.currentTime) > 0.1) {
+              a.currentTime = v.currentTime;
+            }
+          }, 400);
+        })();
+        </script>
+        </body>
+        </html>
+        """
+        store(token: token, entry: .htmlPage(html))
+        return URL(string: "http://127.0.0.1:\(currentPort)/watch/\(token).html")
     }
 
     private var currentPort: UInt16 {
@@ -73,7 +135,7 @@ final class MacLocalStreamServer: @unchecked Sendable {
         defer { lock.unlock() }
         entries[token] = entry
         entryOrder.append(token)
-        if entryOrder.count > 80 {
+        if entryOrder.count > 160 {
             let evicted = entryOrder.removeFirst()
             entries.removeValue(forKey: evicted)
         }
@@ -87,12 +149,12 @@ final class MacLocalStreamServer: @unchecked Sendable {
 
     // MARK: - Listener Lifecycle
 
-    private func ensureRunningPort() -> UInt16 {
+    @discardableResult
+    func ensureRunningPort() -> UInt16 {
         let existing = currentPort
         if existing > 0 { return existing }
         startIfNeeded()
-        // Wait briefly (up to 400ms) on first call for loopback port assignment
-        for _ in 0..<40 {
+        for _ in 0..<50 {
             let p = currentPort
             if p > 0 { return p }
             Thread.sleep(forTimeInterval: 0.01)
@@ -192,9 +254,25 @@ final class MacLocalStreamServer: @unchecked Sendable {
         }
         let method = String(parts[0]).uppercased()
         let rawPath = String(parts[1])
+        if method == "OPTIONS" {
+            let cors = [
+                "HTTP/1.1 204 No Content",
+                "Access-Control-Allow-Origin: *",
+                "Access-Control-Allow-Methods: GET, HEAD, OPTIONS",
+                "Access-Control-Allow-Headers: Range, Content-Type",
+                "Content-Length: 0",
+                "Connection: close",
+            ].joined(separator: "\r\n") + "\r\n\r\n"
+            Task.detached(priority: .userInitiated) {
+                try? await Self.sendData(Data(cors.utf8), on: connection, isComplete: true)
+                Self.awaitGracefulPeerClose(connection)
+            }
+            return
+        }
+
         let isHead = (method == "HEAD")
         guard method == "GET" || isHead else {
-            sendSimpleError(status: "405 Method Not Allowed", on: connection)
+            Self.sendSimpleErrorStatic(status: "405 Method Not Allowed", on: connection)
             return
         }
 
@@ -206,13 +284,12 @@ final class MacLocalStreamServer: @unchecked Sendable {
             }
         }
 
-        // Extract token from /stream/<token>.mp4
         let cleanPath = rawPath.split(separator: "?").first.map(String.init) ?? rawPath
         let lastSegment = cleanPath.split(separator: "/").last.map(String.init) ?? ""
         let token = lastSegment.split(separator: ".").first.map(String.init) ?? lastSegment
 
         guard let entry = lookup(token: token) else {
-            sendSimpleError(status: "404 Not Found", on: connection)
+            Self.sendSimpleErrorStatic(status: "404 Not Found", on: connection)
             return
         }
 
@@ -234,9 +311,59 @@ final class MacLocalStreamServer: @unchecked Sendable {
                     fallbackMime: mimeType,
                     rangeHeader: rangeHeader,
                     isHead: isHead,
+                    connection: connection,
+                    redirectDepth: 0
+                )
+            }
+        case .hlsManifest(let manifestText):
+            Task.detached(priority: .userInitiated) {
+                await Self.serveInMemoryPayload(
+                    Data(manifestText.utf8),
+                    contentType: "application/vnd.apple.mpegurl",
+                    isHead: isHead,
                     connection: connection
                 )
             }
+        case .htmlPage(let htmlText):
+            Task.detached(priority: .userInitiated) {
+                await Self.serveInMemoryPayload(
+                    Data(htmlText.utf8),
+                    contentType: "text/html; charset=utf-8",
+                    isHead: isHead,
+                    connection: connection
+                )
+            }
+        }
+    }
+
+    // MARK: - In-Memory Payload (HLS .m3u8 & Browser HD HTML)
+
+    private static func serveInMemoryPayload(
+        _ body: Data,
+        contentType: String,
+        isHead: Bool,
+        connection: NWConnection
+    ) async {
+        let headers = [
+            "HTTP/1.1 200 OK",
+            "Content-Type: \(contentType)",
+            "Content-Length: \(body.count)",
+            "Access-Control-Allow-Origin: *",
+            "Cache-Control: no-store",
+            "Connection: close",
+        ].joined(separator: "\r\n") + "\r\n\r\n"
+
+        do {
+            if isHead {
+                try await sendData(Data(headers.utf8), on: connection, isComplete: true)
+            } else {
+                var full = Data(headers.utf8)
+                full.append(body)
+                try await sendData(full, on: connection, isComplete: true)
+            }
+            awaitGracefulPeerClose(connection)
+        } catch {
+            connection.cancel()
         }
     }
 
@@ -259,8 +386,8 @@ final class MacLocalStreamServer: @unchecked Sendable {
         let (start, end, isPartial) = parseByteRange(rangeHeader, totalLength: totalSize)
         guard start <= end, end < totalSize else {
             let errHdr = "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */\(totalSize)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-            _ = try? await sendData(Data(errHdr.utf8), on: connection, isComplete: true)
-            connection.cancel()
+            try? await sendData(Data(errHdr.utf8), on: connection, isComplete: true)
+            awaitGracefulPeerClose(connection)
             return
         }
 
@@ -281,27 +408,43 @@ final class MacLocalStreamServer: @unchecked Sendable {
         let headerBlock = headers.joined(separator: "\r\n") + "\r\n\r\n"
 
         do {
-            try await sendData(Data(headerBlock.utf8), on: connection, isComplete: isHead)
             if isHead {
-                connection.cancel()
+                try await sendData(Data(headerBlock.utf8), on: connection, isComplete: true)
+                awaitGracefulPeerClose(connection)
                 return
             }
+
             let handle = try FileHandle(forReadingFrom: fileURL)
             defer { try? handle.close() }
             try handle.seek(toOffset: UInt64(start))
 
+            // Coalesce small byte-range probes (like WebKit CoreMedia's initial `bytes=0-1`)
+            // into a single atomic TCP write + FIN for instantaneous 0-RTT response!
+            if contentLength <= 65_536 {
+                let body = (try handle.read(upToCount: Int(contentLength))) ?? Data()
+                var packet = Data(headerBlock.utf8)
+                packet.append(body)
+                try await sendData(packet, on: connection, isComplete: true)
+                awaitGracefulPeerClose(connection)
+                return
+            }
+
+            try await sendData(Data(headerBlock.utf8), on: connection, isComplete: false)
             var remaining = contentLength
             let chunkSize = 262_144
             while remaining > 0 {
                 let toRead = Int(min(Int64(chunkSize), remaining))
-                guard let chunk = try handle.read(upToCount: toRead), !chunk.isEmpty else { break }
+                guard let chunk = try handle.read(upToCount: toRead), !chunk.isEmpty else {
+                    try await sendData(Data(), on: connection, isComplete: true)
+                    break
+                }
                 remaining -= Int64(chunk.count)
                 try await sendData(chunk, on: connection, isComplete: remaining <= 0)
             }
+            awaitGracefulPeerClose(connection)
         } catch {
-            // Client closed socket (normal during video seek)
+            connection.cancel()
         }
-        connection.cancel()
     }
 
     // MARK: - Remote YouTube CDN Stream Proxy (Forwards Range + Exact User-Agent)
@@ -312,12 +455,14 @@ final class MacLocalStreamServer: @unchecked Sendable {
         fallbackMime: String,
         rangeHeader: String?,
         isHead: Bool,
-        connection: NWConnection
+        connection: NWConnection,
+        redirectDepth: Int
     ) async {
         var req = URLRequest(url: url)
         req.httpMethod = isHead ? "HEAD" : "GET"
         req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         req.setValue("*/*", forHTTPHeaderField: "Accept")
+        req.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         if let rangeHeader, !rangeHeader.isEmpty {
             req.setValue(rangeHeader, forHTTPHeaderField: "Range")
         }
@@ -327,6 +472,37 @@ final class MacLocalStreamServer: @unchecked Sendable {
             guard let http = response as? HTTPURLResponse else {
                 sendSimpleErrorStatic(status: "502 Bad Gateway", on: connection)
                 return
+            }
+
+            let rawMime = http.value(forHTTPHeaderField: "Content-Type") ?? fallbackMime
+            let cleanMime = rawMime.split(separator: ";").first.map(String.init)?.trimmingCharacters(in: .whitespaces) ?? fallbackMime
+
+            // Safety net: if YouTube CDN ever responds with an `alr=yes` text/plain body redirect URL,
+            // read the URL string and transparently follow it to the real media server!
+            if http.statusCode == 200,
+                cleanMime.lowercased() == "text/plain",
+                redirectDepth < 3
+            {
+                var redirectBytes = Data()
+                for try await b in bytes {
+                    redirectBytes.append(b)
+                    if redirectBytes.count > 4096 { break }
+                }
+                if let textURL = String(data: redirectBytes, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                    textURL.hasPrefix("https://"),
+                    let nextURL = URL(string: textURL)
+                {
+                    await serveRemoteStream(
+                        url: strippingAlrParam(nextURL),
+                        userAgent: userAgent,
+                        fallbackMime: fallbackMime,
+                        rangeHeader: rangeHeader,
+                        isHead: isHead,
+                        connection: connection,
+                        redirectDepth: redirectDepth + 1
+                    )
+                    return
+                }
             }
 
             let code = http.statusCode
@@ -341,8 +517,6 @@ final class MacLocalStreamServer: @unchecked Sendable {
                 }
             }()
 
-            let rawMime = http.value(forHTTPHeaderField: "Content-Type") ?? fallbackMime
-            let cleanMime = rawMime.split(separator: ";").first.map(String.init) ?? fallbackMime
             var headers = [
                 "HTTP/1.1 \(code) \(reason)",
                 "Content-Type: \(cleanMime)",
@@ -361,11 +535,13 @@ final class MacLocalStreamServer: @unchecked Sendable {
             }
             let headerBlock = headers.joined(separator: "\r\n") + "\r\n\r\n"
 
-            try await sendData(Data(headerBlock.utf8), on: connection, isComplete: isHead || code >= 400)
             if isHead || code >= 400 {
-                connection.cancel()
+                try await sendData(Data(headerBlock.utf8), on: connection, isComplete: true)
+                awaitGracefulPeerClose(connection)
                 return
             }
+
+            try await sendData(Data(headerBlock.utf8), on: connection, isComplete: false)
 
             var chunk = Data()
             chunk.reserveCapacity(65_536)
@@ -376,18 +552,27 @@ final class MacLocalStreamServer: @unchecked Sendable {
                     chunk.removeAll(keepingCapacity: true)
                 }
             }
-            if !chunk.isEmpty {
-                try await sendData(chunk, on: connection, isComplete: true)
-            } else {
-                try await sendData(Data(), on: connection, isComplete: true)
-            }
+            try await sendData(chunk, on: connection, isComplete: true)
+            awaitGracefulPeerClose(connection)
         } catch {
-            // Normal when HTML5 <video> aborts an old byte-range connection on user scrub
+            connection.cancel()
         }
-        connection.cancel()
     }
 
     // MARK: - Helpers
+
+    /// Waits for the peer (`WebKit`/`CoreMedia`/browser) to read our `FIN` and close its half
+    /// before calling `connection.cancel()`, preventing abortive `TCP RST` (`ECONNRESET`).
+    private static func awaitGracefulPeerClose(_ connection: NWConnection) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { _, _, isComplete, error in
+            if isComplete || error != nil {
+                connection.cancel()
+            }
+        }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 20) {
+            connection.cancel()
+        }
+    }
 
     private static func parseByteRange(_ header: String?, totalLength: Int64) -> (Int64, Int64, Bool) {
         guard let header, header.lowercased().hasPrefix("bytes=") else {
@@ -431,29 +616,24 @@ final class MacLocalStreamServer: @unchecked Sendable {
         }
     }
 
-    private func sendSimpleError(status: String, on connection: NWConnection) {
-        Self.sendSimpleErrorStatic(status: status, on: connection)
-    }
-
     private static func sendSimpleErrorStatic(status: String, on connection: NWConnection) {
-        let msg = "HTTP/1.1 \(status)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        let msg = "HTTP/1.1 \(status)\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         connection.send(
             content: Data(msg.utf8),
             contentContext: .finalMessage,
             isComplete: true,
             completion: .contentProcessed { _ in
-                connection.cancel()
+                awaitGracefulPeerClose(connection)
             }
         )
     }
 
-    private static func withAlrYes(_ url: URL) -> URL {
-        guard var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
-        var items = comps.queryItems ?? []
-        if !items.contains(where: { $0.name == "alr" }) {
-            items.append(URLQueryItem(name: "alr", value: "yes"))
-            comps.queryItems = items
-        }
+    private static func strippingAlrParam(_ url: URL) -> URL {
+        guard var comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+            let items = comps.queryItems,
+            items.contains(where: { $0.name == "alr" })
+        else { return url }
+        comps.queryItems = items.filter { $0.name != "alr" }
         return comps.url ?? url
     }
 }

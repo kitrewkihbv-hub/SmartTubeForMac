@@ -92,4 +92,30 @@ struct MorpheOverhaulTests {
         #expect(Color(hex: "#F03") != nil)
         #expect(Color(hex: "not-a-color") == nil)
     }
+
+    #if os(macOS)
+    @Test("MacLocalStreamServer serves CoreMedia bytes=0-1 probe and HLS manifest without TCP reset")
+    func macLocalStreamServerByteRangeAndHLS() async throws {
+        let tempFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent("test-stream-\(UUID().uuidString).mp4")
+        let payload = Data((0..<16_384).map { UInt8($0 & 0xFF) })
+        try payload.write(to: tempFile)
+        defer { try? FileManager.default.removeItem(at: tempFile) }
+
+        let streamURL = try #require(MacLocalStreamServer.shared.registerLocalFile(tempFile))
+        var probeReq = URLRequest(url: streamURL)
+        probeReq.setValue("bytes=0-1", forHTTPHeaderField: "Range")
+        let (probeData, probeResp) = try await URLSession.shared.data(for: probeReq)
+        let httpProbe = try #require(probeResp as? HTTPURLResponse)
+        #expect(httpProbe.statusCode == 206)
+        #expect(probeData == Data([0, 1]))
+
+        let m3u8 = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080\nhttps://example.com/1080p.m3u8\n"
+        let hlsURL = try #require(MacLocalStreamServer.shared.registerHLSPlaylist(m3u8))
+        let (hlsData, hlsResp) = try await URLSession.shared.data(from: hlsURL)
+        let httpHLS = try #require(hlsResp as? HTTPURLResponse)
+        #expect(httpHLS.statusCode == 200)
+        #expect(String(data: hlsData, encoding: .utf8) == m3u8)
+    }
+    #endif
 }
