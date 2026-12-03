@@ -1,53 +1,117 @@
 #if os(macOS)
 import AppKit
+import AVFoundation
 import Foundation
 import Observation
 import SmartTubeIOSCore
 import WebKit
 import os
 
-private let googlePlayerLog = Logger(subsystem: "com.void.smarttube.app", category: "MacGooglePlayer")
+private let googlePlayerLog = Logger(subsystem: appSubsystem, category: "MacGooglePlayer")
 
 // MARK: - MacGooglePlayerViewModel
 
-/// Fast, ad-free HTML5 `<video>` direct player for macOS modeled directly on Google Chrome's
-/// native HTML5 media player (`▶ 0:00 / 0:19`, `🔊`, `⛶`, `⋮` menu, and crisp bottom seek bar).
+/// Native hardware-accelerated macOS Google Player ViewModel.
 ///
-/// Architecture (v6.1):
-/// - **Offline Downloaded `.mp4` (< 30 ms, Zero Network):** Mounts the player shell via
-///   `webView.loadFileURL(..., allowingReadAccessTo: /)` and plays `file:///.../video.mp4`
-///   directly off disk inside the app (with `MacLocalStreamServer` as secondary backup).
-/// - **Online 1080p / 720p HD Direct Streaming (~250 ms):** Resolves native WebKit HTTPS HLS
-///   (`WebSafari`, `MWEB`, `TVEmbedded`, `AndroidVR` -> `1080p HD`, `720p HD`, `480p`, `360p`
-///   + `Auto HD`) alongside `AndroidVR` 1080p/720p adaptive H.264+AAC and direct MP4 fallbacks,
-///   defaulting to **1080p HD / 720p HD** instead of 360p.
-/// - **Shared `WKWebView` surface** so Watch Page, Theater Mode, True Fullscreen, Movable
-///   Mini-Player, and Movable/Resizable App PiP transition without reloading or black frames.
+/// Uses `AVPlayer` + `YTHLSProxyLoader` (`VisionOS` 1080p H.264 HLS & `YouTubeWebViewHLSExtractor`)
+/// + `AndroidVR` 1080p/720p `AVMutableComposition` + direct progressive MP4 + local `file://` MP4,
+/// paired with `MacGooglePlayerView` (a pixel-accurate Google Chrome HTML5 player overlay).
+///
+/// Eliminates all `WKWebView` `https://` -> `http://127.0.0.1` mixed-content stalls and opens
+/// direct `https://rr*.googlevideo.com/...` streams in Chrome / Safari with zero loopback proxy hang.
 @MainActor
 @Observable
-public final class MacGooglePlayerViewModel: NSObject {
+public final class MacGooglePlayerViewModel {
 
-    public struct StreamSourceOption: Identifiable, Hashable, Sendable {
+    // MARK: - Stream Quality Option
+
+    public struct StreamQualityOption: Identifiable, Hashable, Sendable {
+        public enum BackingSource: Sendable, Hashable {
+            case localFile(URL)
+            case hlsMaster(
+                url: URL,
+                userAgent: String,
+                maxHeight: Int?,
+                requiresH264: Bool,
+                nUnsolved: String?,
+                nSolved: String?,
+                poToken: String?
+            )
+            case hlsVariant(
+                url: URL,
+                userAgent: String,
+                nUnsolved: String?,
+                nSolved: String?,
+                poToken: String?
+            )
+            case adaptiveComposition(videoURL: URL, audioURL: URL, userAgent: String)
+            case progressiveMP4(url: URL, userAgent: String)
+        }
+
         public let id: String
         public let label: String
         public let height: Int
-        public let videoStreamURL: URL
-        public let audioStreamURL: URL?
-        public let rawExternalURL: URL?
         public let isOfflineLocal: Bool
-        public let isDirectHTTPS: Bool
+        let backing: BackingSource
+
+        public init(
+            id: String,
+            label: String,
+            height: Int,
+            isOfflineLocal: Bool = false,
+            backing: BackingSource
+        ) {
+            self.id = id
+            self.label = label
+            self.height = height
+            self.isOfflineLocal = isOfflineLocal
+            self.backing = backing
+        }
     }
 
-    public let video: Video
-    public var videoId: String { video.id }
+    // MARK: - Observable State
 
-    public private(set) var isLoading: Bool = true
+    public let player: AVPlayer = {
+        let p = AVPlayer()
+        p.automaticallyWaitsToMinimizeStalling = true
+        p.actionAtItemEnd = .none
+        return p
+    }()
+
+    public let videoId: String
+    public let video: Video
+    public let comments: CommentsViewModel
+
     public private(set) var isPlaying: Bool = false
+    public private(set) var isLoading: Bool = true
     public private(set) var currentTime: Double = 0
     public private(set) var duration: Double = 0
+    public private(set) var bufferedTime: Double = 0
+    public var volume: Float = 1.0 {
+        didSet {
+            let clamped = min(max(volume, 0), 1)
+            if volume != clamped { volume = clamped }
+            player.volume = clamped
+            if clamped > 0 && isMuted {
+                isMuted = false
+            }
+        }
+    }
+    public var isMuted: Bool = false {
+        didSet {
+            player.isMuted = isMuted
+        }
+    }
     public private(set) var errorMessage: String?
-    public private(set) var qualityOptions: [StreamSourceOption] = []
-    public private(set) var selectedQuality: StreamSourceOption?
+
+    public private(set) var qualityOptions: [StreamQualityOption] = []
+    public private(set) var selectedQuality: StreamQualityOption?
+
+    /// Direct HTTPS progressive MP4 stream URL (`https://rr*.googlevideo.com/videoplayback?...`)
+    /// resolved from Android / AndroidVR / Web clients for instant playback in external browsers
+    /// (Chrome / Safari) with zero `127.0.0.1` proxy.
+    public private(set) var directBrowserStreamURL: URL?
+
     public private(set) var relatedVideos: [Video] = []
     public private(set) var chapters: [Chapter] = []
     public private(set) var likeStatus: LikeStatus = .none
@@ -55,160 +119,143 @@ public final class MacGooglePlayerViewModel: NSObject {
     public var currentToastSegment: SponsorSegment?
     public private(set) var recentAutoSkip: SponsorSegment?
 
-    let comments: CommentsController
-    let webView: WKWebView
+    public var playbackSpeed: Double {
+        settings.playbackSpeed
+    }
 
-    var onToggleFullscreen: (() -> Void)?
-    var onTogglePiP: (() -> Void)?
-    var onRequestDownload: (() -> Void)?
-    var onOpenInChrome: (() -> Void)?
-    var onVideoEnded: (() -> Void)?
-    var onUnplayableFallbackToTOS: (() -> Void)?
+    // MARK: - Callbacks
+
+    public var onToggleFullscreen: (() -> Void)?
+    public var onTogglePiP: (() -> Void)?
+    public var onRequestDownload: (() -> Void)?
+    public var onOpenInChrome: (() -> Void)?
+    public var onVideoEnded: (() -> Void)?
+    public var onUnplayableFallbackToTOS: (() -> Void)?
+
+    // MARK: - Private State
 
     private let api: InnerTubeAPI
-    private let sponsorService = SponsorBlockService()
     private var settings: AppSettings
-    private var startTime: Double
-    private var loadTask: Task<Void, Never>?
-    private var metadataTask: Task<Void, Never>?
+    private let sponsorService = SponsorBlockService()
+    private var skippedSegmentIDs = Set<String>()
     private var undoSkipTargetTime: Double?
-    private var skippedSegmentIDs: Set<UUID> = []
-    private var failedOptionIDs: Set<String> = []
-    private var isHTMLMounted: Bool = false
-    private var pendingSourcePayloadJSON: String?
-    private let navDelegate = GoogleNavigationDelegate()
-    private static let hlsFetchSession: URLSession = {
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 10
-        cfg.waitsForConnectivity = false
-        return URLSession(configuration: cfg)
-    }()
+
+    @ObservationIgnored private var activeProxyLoader: YTHLSProxyLoader?
+    @ObservationIgnored private var activeWebViewCookies: [HTTPCookie] = []
+    @ObservationIgnored nonisolated(unsafe) private var loadTask: Task<Void, Never>?
+    @ObservationIgnored nonisolated(unsafe) private var qualitySwitchTask: Task<Void, Never>?
+    @ObservationIgnored nonisolated(unsafe) private var metadataTask: Task<Void, Never>?
+    @ObservationIgnored nonisolated(unsafe) private var endObserverTask: Task<Void, Never>?
+    @ObservationIgnored nonisolated(unsafe) private var timeObserverToken: Any?
+    @ObservationIgnored nonisolated(unsafe) private var rateObservation: NSKeyValueObservation?
+    @ObservationIgnored nonisolated(unsafe) private var timeControlObservation: NSKeyValueObservation?
+    @ObservationIgnored private var isStopped: Bool = false
+
+    // MARK: - Init
 
     public init(
         video: Video,
         startTime: Double = 0,
         api: InnerTubeAPI,
-        settings: AppSettings
+        settings: AppSettings = AppSettings()
     ) {
         self.video = video
-        self.startTime = startTime
+        self.videoId = video.id
         self.api = api
         self.settings = settings
-        self.comments = CommentsController(api: api)
+        self.comments = CommentsViewModel(api: api)
+        self.duration = video.duration ?? 0
 
-        let config = WKWebViewConfiguration()
-        config.mediaTypesRequiringUserActionForPlayback = []
-        config.preferences.isElementFullscreenEnabled = false
-        let contentController = WKUserContentController()
-        config.userContentController = contentController
-
-        let wv = WKWebView(frame: .zero, configuration: config)
-        wv.setValue(false, forKey: "drawsBackground")
-        wv.allowsMagnification = false
-        // Match macOS Safari UA so WebSafari / MWEB / TVEmbedded HLS manifests validate cleanly
-        wv.customUserAgent = InnerTubeClients.WebSafari.userAgent
-        self.webView = wv
-
-        super.init()
-
-        let proxy = WeakScriptMessageProxy(target: self)
-        contentController.add(proxy, name: "googlePlayer")
-        navDelegate.target = self
-        wv.navigationDelegate = navDelegate
-
-        #if ENABLE_DOWNLOADS
-        let localFile = Self.resolveExistingOfflineFile(for: video)
-        #else
-        let localFile = video.localFileURL.flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
-        #endif
-
-        mountGooglePlayerShell(forOfflineFile: localFile)
-        startLoading(video: video, offlineFileURL: localFile, initialSeek: startTime)
+        setupPlayerObservers()
+        startLoading(video: video, initialSeek: startTime)
     }
 
-    #if ENABLE_DOWNLOADS
-    private static func resolveExistingOfflineFile(for video: Video) -> URL? {
-        let candidate: URL? = {
-            if let direct = video.localFileURL, FileManager.default.fileExists(atPath: direct.path) {
-                return direct
-            }
-            if let stored = DownloadStore.shared.existingFileURL(for: video.id),
-                FileManager.default.fileExists(atPath: stored.path)
-            {
-                return stored
-            }
-            return nil
-        }()
-        guard let fileURL = candidate else { return nil }
-
-        // Self-heal corrupt <4KB `https://...` text-redirect stubs created by v6.0's `alr=yes` bug:
-        // remove the broken stub, stream immediately in HD, and kick off a clean HD re-download!
-        let size = (try? FileManager.default.attributesOfItem(atPath: fileURL.path)[.size] as? Int64) ?? 0
-        if size < 4096 {
-            let head = (try? FileHandle(forReadingFrom: fileURL).read(upToCount: 32)) ?? Data()
-            let prefix = String(data: head, encoding: .utf8) ?? ""
-            if size == 0 || prefix.hasPrefix("http") {
-                DownloadStore.shared.remove(videoId: video.id)
-                var cleanVideo = video
-                cleanVideo.localFileURL = nil
-                VideoDownloadService.shared.download(video: cleanVideo)
-                return nil
-            }
+    deinit {
+        if let token = timeObserverToken {
+            player.removeTimeObserver(token)
         }
-        return fileURL
+        rateObservation?.invalidate()
+        timeControlObservation?.invalidate()
+        loadTask?.cancel()
+        qualitySwitchTask?.cancel()
+        metadataTask?.cancel()
+        endObserverTask?.cancel()
     }
-    #endif
 
-    // MARK: - Public Controls
+    // MARK: - Controls API
 
-    public func updateSettings(_ newSettings: AppSettings) {
-        let prevGravity = settings.videoGravityMode
-        let prevLoop = settings.loopEnabled
-        let prevSpeed = settings.playbackSpeed
-        settings = newSettings
-        if prevGravity != newSettings.videoGravityMode {
-            let fitValue = newSettings.videoGravityMode == .fill ? "cover" : "contain"
-            evalJS("window.__stGoogle && window.__stGoogle.setObjectFit('\(fitValue)');")
-        }
-        if prevLoop != newSettings.loopEnabled {
-            evalJS("window.__stGoogle && window.__stGoogle.setLoop(\(newSettings.loopEnabled ? "true" : "false"));")
-        }
-        if abs(prevSpeed - newSettings.playbackSpeed) > 0.005 {
-            setPlaybackSpeed(newSettings.playbackSpeed)
+    public func updateSettings(_ updated: AppSettings) {
+        let speedChanged = updated.playbackSpeed != settings.playbackSpeed
+        settings = updated
+        if speedChanged && isPlaying {
+            player.rate = Float(updated.playbackSpeed)
         }
     }
 
     public func play() {
-        evalJS("window.__stGoogle && window.__stGoogle.play();")
+        guard player.currentItem != nil else { return }
+        player.playImmediately(atRate: Float(settings.playbackSpeed))
+        isPlaying = true
     }
 
     public func pause() {
-        evalJS("window.__stGoogle && window.__stGoogle.pause();")
+        player.pause()
+        isPlaying = false
+        saveProgressSnapshot()
     }
 
     public func togglePlayPause() {
-        evalJS("window.__stGoogle && window.__stGoogle.togglePlay();")
+        if isPlaying || player.rate > 0 {
+            pause()
+        } else {
+            // If playback had reached the end, restart from 0
+            if duration > 0 && currentTime >= duration - 0.4 {
+                seek(to: 0)
+            }
+            play()
+        }
     }
 
     public func seek(to seconds: Double) {
-        let clamped = max(0, seconds)
+        let maxDur = duration > 0 ? duration : max(seconds, 0)
+        let clamped = max(0, min(seconds, maxDur > 0 ? maxDur : seconds))
         currentTime = clamped
-        evalJS("window.__stGoogle && window.__stGoogle.seek(\(clamped));")
+        let target = CMTime(seconds: clamped, preferredTimescale: 600)
+        player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
     }
 
     public func seekRelative(_ delta: Double) {
-        let next = max(0, currentTime + delta)
-        seek(to: next)
+        seek(to: currentTime + delta)
     }
 
     public func setPlaybackSpeed(_ speed: Double) {
-        settings.playbackSpeed = speed
-        evalJS("window.__stGoogle && window.__stGoogle.setSpeed(\(speed));")
+        let clamped = min(max(speed, 0.25), 3.0)
+        settings.playbackSpeed = clamped
+        if isPlaying {
+            player.rate = Float(clamped)
+        }
     }
 
-    public func selectQuality(_ option: StreamSourceOption) {
+    public func selectQuality(_ option: StreamQualityOption) {
+        guard selectedQuality?.id != option.id else { return }
+        let resumeTime = currentTime
+        let shouldPlay = isPlaying || player.rate > 0
         selectedQuality = option
-        pushActiveQualityToWeb(seekOverride: currentTime > 0.5 ? currentTime : startTime)
+        isLoading = true
+
+        qualitySwitchTask?.cancel()
+        qualitySwitchTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let ok = await self.mountStreamOption(
+                option,
+                initialSeek: resumeTime,
+                autoPlay: shouldPlay,
+                timeoutSeconds: 9.0
+            )
+            if !ok && !Task.isCancelled {
+                self.isLoading = false
+            }
+        }
     }
 
     public func undoAutoSkip() {
@@ -246,46 +293,66 @@ public final class MacGooglePlayerViewModel: NSObject {
         }
     }
 
-    /// Opens the highest-quality resolved stream (1080p/720p HD browser player page or direct MP4)
-    /// in Google Chrome if installed on macOS, or the user's default browser.
+    /// Opens a directly playable stream URL in Google Chrome (if installed) or the default browser
+    /// (Safari) WITHOUT routing remote YouTube streams through `127.0.0.1`.
     @discardableResult
     public func openCurrentStreamInGoogleChrome() -> Bool {
-        // 1. Prefer an HD (1080p / 720p) browser player page backed by our local byte-range server
-        if let hdAdaptive = qualityOptions
-            .filter({ !$0.isOfflineLocal && $0.audioStreamURL != nil && $0.height >= 720 })
-            .max(by: { $0.height < $1.height }),
-            let hdPage = MacLocalStreamServer.shared.registerBrowserHDPlayerPage(
-                title: video.title.isEmpty ? "SmartTube HD Player" : video.title,
-                videoURL: hdAdaptive.videoStreamURL,
-                audioURL: hdAdaptive.audioStreamURL
-            )
-        {
-            return Self.openURLPreferringGoogleChrome(hdPage)
+        pause()
+
+        // 1. Offline downloaded file on disk:
+        if let localURL = resolvedLocalFileURL(for: video) {
+            if Self.installedGoogleChromeAppURL() != nil {
+                return Self.openURLPreferringGoogleChrome(localURL)
+            }
+            if let localHTTP = MacLocalStreamServer.shared.registerLocalFile(localURL) {
+                return NSWorkspace.shared.open(localHTTP)
+            }
+            return NSWorkspace.shared.open(localURL)
         }
-        // 2. Offline local MP4 served via local HTTP so Chrome plays it cleanly too
-        if let offline = selectedQuality, offline.isOfflineLocal,
-            let rawLocal = offline.rawExternalURL,
-            let localHTTP = MacLocalStreamServer.shared.registerLocalFile(rawLocal)
-        {
-            return Self.openURLPreferringGoogleChrome(localHTTP)
+
+        // 2. Direct HTTPS progressive MP4 stream (`https://rr*.googlevideo.com/videoplayback?...`)
+        //    Works natively in both Google Chrome AND Safari with zero loopback proxy!
+        if let directURL = directBrowserStreamURL {
+            return Self.openURLPreferringGoogleChrome(directURL)
         }
-        // 3. Direct MP4 stream URL or YouTube watch URL fallback
-        let targetURL = qualityOptions.compactMap(\.rawExternalURL).first
-            ?? URL(string: "https://www.youtube.com/watch?v=\(video.id)")
-        guard let url = targetURL else { return false }
-        return Self.openURLPreferringGoogleChrome(url)
+
+        // 3. If user clicked before initial resolution finished, resolve direct progressive MP4 async
+        let vid = video.id
+        let api = self.api
+        let resumeSec = max(0, Int(currentTime.rounded()))
+        Task { @MainActor in
+            if let fastURL = await Self.resolveDirectBrowserMP4URL(videoId: vid, api: api) {
+                self.directBrowserStreamURL = fastURL
+                _ = Self.openURLPreferringGoogleChrome(fastURL)
+            } else {
+                let watchStr = resumeSec > 2
+                    ? "https://www.youtube.com/watch?v=\(vid)&t=\(resumeSec)s"
+                    : "https://www.youtube.com/watch?v=\(vid)"
+                if let watchURL = URL(string: watchStr) {
+                    _ = Self.openURLPreferringGoogleChrome(watchURL)
+                }
+            }
+        }
+        return true
     }
 
-    @discardableResult
-    public static func openURLPreferringGoogleChrome(_ url: URL) -> Bool {
+    public static func installedGoogleChromeAppURL() -> URL? {
         let chromePaths = [
             "/Applications/Google Chrome.app",
             NSHomeDirectory() + "/Applications/Google Chrome.app",
         ]
         for path in chromePaths where FileManager.default.fileExists(atPath: path) {
+            return URL(fileURLWithPath: path)
+        }
+        return nil
+    }
+
+    @discardableResult
+    public static func openURLPreferringGoogleChrome(_ url: URL) -> Bool {
+        if let chromeAppURL = installedGoogleChromeAppURL() {
             NSWorkspace.shared.open(
                 [url],
-                withApplicationAt: URL(fileURLWithPath: path),
+                withApplicationAt: chromeAppURL,
                 configuration: NSWorkspace.OpenConfiguration()
             )
             return true
@@ -293,14 +360,60 @@ public final class MacGooglePlayerViewModel: NSObject {
         return NSWorkspace.shared.open(url)
     }
 
+    /// Resolves a direct HTTPS progressive MP4 URL (`https://rr*.googlevideo.com/...`) suitable for
+    /// immediate playback in Google Chrome or Safari without any `127.0.0.1` proxy.
+    public static func resolveDirectBrowserMP4URL(videoId: String, api: InnerTubeAPI) async -> URL? {
+        let infos: [PlayerInfo] = await withTaskGroup(of: (Int, PlayerInfo)?.self) { group in
+            group.addTask {
+                guard let i = try? await api.fetchPlayerInfoForDownload(videoId: videoId) else { return nil }
+                return (0, i)
+            }
+            group.addTask {
+                guard let i = try? await api.fetchPlayerInfoAndroid(videoId: videoId) else { return nil }
+                return (1, i)
+            }
+            group.addTask {
+                guard let i = try? await api.fetchPlayerInfoAndroidVR(videoId: videoId) else { return nil }
+                return (2, i)
+            }
+            var out: [(Int, PlayerInfo)] = []
+            for await res in group {
+                if let res { out.append(res) }
+            }
+            return out.sorted { $0.0 < $1.0 }.map(\.1)
+        }
+
+        for info in infos {
+            if let best = bestDirectMuxedMP4URL(from: info) {
+                return best
+            }
+        }
+        return nil
+    }
+
     public func stop() {
+        guard !isStopped else { return }
+        isStopped = true
         saveProgressSnapshot()
         loadTask?.cancel()
         loadTask = nil
+        qualitySwitchTask?.cancel()
+        qualitySwitchTask = nil
         metadataTask?.cancel()
         metadataTask = nil
-        evalJS("window.__stGoogle && window.__stGoogle.destroy();")
-        webView.configuration.userContentController.removeScriptMessageHandler(forName: "googlePlayer")
+        endObserverTask?.cancel()
+        endObserverTask = nil
+        if let token = timeObserverToken {
+            player.removeTimeObserver(token)
+            timeObserverToken = nil
+        }
+        rateObservation?.invalidate()
+        rateObservation = nil
+        timeControlObservation?.invalidate()
+        timeControlObservation = nil
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        activeProxyLoader = nil
     }
 
     private func saveProgressSnapshot() {
@@ -313,51 +426,117 @@ public final class MacGooglePlayerViewModel: NSObject {
         }
     }
 
-    // MARK: - Stream Resolution (Offline Local MP4 + Fast Parallel HD HLS / Adaptive / Direct)
+    // MARK: - Observer Wiring
 
-    private func startLoading(video: Video, offlineFileURL: URL?, initialSeek: Double) {
+    private func setupPlayerObservers() {
+        let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
+        timeObserverToken = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
+            MainActor.assumeIsolated {
+                guard let self, !self.isStopped else { return }
+                let secs = time.seconds
+                if secs.isFinite && secs >= 0 {
+                    self.currentTime = secs
+                    self.evaluateSponsorBlock(at: secs)
+                }
+                if let item = self.player.currentItem {
+                    let dur = item.duration.seconds
+                    if dur.isFinite && dur > 0 {
+                        self.duration = dur
+                    }
+                    if let firstRange = item.loadedTimeRanges.first?.timeRangeValue {
+                        let bufEnd = CMTimeGetSeconds(firstRange.start) + CMTimeGetSeconds(firstRange.duration)
+                        if bufEnd.isFinite && bufEnd >= 0 {
+                            self.bufferedTime = bufEnd
+                        }
+                    }
+                }
+            }
+        }
+
+        rateObservation = player.observe(\.rate, options: [.new]) { [weak self] player, _ in
+            let currentRate = player.rate
+            Task { @MainActor [weak self] in
+                guard let self, !self.isStopped else { return }
+                self.isPlaying = currentRate > 0
+            }
+        }
+
+        timeControlObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] player, _ in
+            let status = player.timeControlStatus
+            Task { @MainActor [weak self] in
+                guard let self, !self.isStopped else { return }
+                switch status {
+                case .playing:
+                    self.isPlaying = true
+                    self.isLoading = false
+                case .paused:
+                    if self.player.currentItem?.status == .readyToPlay {
+                        self.isLoading = false
+                    }
+                case .waitingToPlayAtSpecifiedRate:
+                    break
+                @unknown default:
+                    break
+                }
+            }
+        }
+    }
+
+    private func attachItemEndObserver(to item: AVPlayerItem) {
+        endObserverTask?.cancel()
+        endObserverTask = Task { @MainActor [weak self] in
+            let notifications = NotificationCenter.default.notifications(
+                named: AVPlayerItem.didPlayToEndTimeNotification,
+                object: item
+            )
+            for await _ in notifications {
+                guard let self, !Task.isCancelled, !self.isStopped else { return }
+                if self.settings.loopEnabled {
+                    self.seek(to: 0)
+                    self.play()
+                } else {
+                    self.isPlaying = false
+                    self.onVideoEnded?()
+                }
+            }
+        }
+    }
+
+    // MARK: - Stream Resolution Pipeline
+
+    private func resolvedLocalFileURL(for video: Video) -> URL? {
+        #if ENABLE_DOWNLOADS
+        let candidate = video.localFileURL ?? DownloadStore.shared.existingFileURL(for: video.id)
+        #else
+        let candidate = video.localFileURL
+        #endif
+        guard let url = candidate, FileManager.default.fileExists(atPath: url.path) else {
+            return nil
+        }
+        return url
+    }
+
+    private func startLoading(video: Video, initialSeek: Double) {
         isLoading = true
         errorMessage = nil
-        failedOptionIDs.removeAll()
         duration = video.duration ?? 0
 
         if settings.historyState == .enabled {
             LocalWatchHistoryStore.shared.record(video)
         }
 
-        // 1. Instant < 30ms Offline Fast-Path for downloaded .mp4 files!
-        if let localURL = offlineFileURL {
-            var offlineChoices: [StreamSourceOption] = [
-                StreamSourceOption(
-                    id: "offline-file-direct",
-                    label: "Offline HD (Local File)",
-                    height: 1080,
-                    videoStreamURL: localURL,
-                    audioStreamURL: nil,
-                    rawExternalURL: localURL,
-                    isOfflineLocal: true,
-                    isDirectHTTPS: true
-                )
-            ]
-            if let httpBackup = MacLocalStreamServer.shared.registerLocalFile(localURL) {
-                offlineChoices.append(
-                    StreamSourceOption(
-                        id: "offline-http-backup",
-                        label: "Offline MP4 (Local Stream)",
-                        height: 1080,
-                        videoStreamURL: httpBackup,
-                        audioStreamURL: nil,
-                        rawExternalURL: localURL,
-                        isOfflineLocal: true,
-                        isDirectHTTPS: false
-                    )
-                )
-            }
-            qualityOptions = offlineChoices
-            selectedQuality = offlineChoices[0]
-            isLoading = false
-
-            Task { @MainActor [weak self] in
+        // 1. Instant < 10ms Offline Downloaded MP4 Fast-Path (`file://` directly in AVPlayer!)
+        if let localURL = resolvedLocalFileURL(for: video) {
+            let localOpt = StreamQualityOption(
+                id: "offline-local-mp4",
+                label: "Downloaded MP4",
+                height: 1080,
+                isOfflineLocal: true,
+                backing: .localFile(localURL)
+            )
+            qualityOptions = [localOpt]
+            selectedQuality = localOpt
+            loadTask = Task { @MainActor [weak self] in
                 guard let self else { return }
                 let resumePos: Double
                 if initialSeek > 0.5 {
@@ -365,14 +544,27 @@ public final class MacGooglePlayerViewModel: NSObject {
                 } else {
                     resumePos = await VideoStateStore.shared.state(for: video.id)?.position ?? 0
                 }
-                self.pushActiveQualityToWeb(seekOverride: resumePos)
+                let ok = await self.mountStreamOption(
+                    localOpt,
+                    initialSeek: resumePos,
+                    autoPlay: true,
+                    timeoutSeconds: 6.0
+                )
+                if !ok && !Task.isCancelled {
+                    self.isLoading = false
+                    self.errorMessage = "Could not open downloaded MP4 file."
+                }
             }
+            loadAuxiliaryMetadata(videoId: video.id, isOffline: true)
             return
         }
 
-        // 2. Fast Online Parallel HD Resolution (~250 ms)
+        // 2. Online Multi-Client Native AVPlayer Pipeline
+        loadAuxiliaryMetadata(videoId: video.id, isOffline: false)
+
         loadTask = Task { @MainActor [weak self] in
             guard let self else { return }
+
             let savedPos: Double
             if initialSeek > 0.5 {
                 savedPos = initialSeek
@@ -380,443 +572,578 @@ public final class MacGooglePlayerViewModel: NSObject {
                 savedPos = await VideoStateStore.shared.state(for: video.id)?.position ?? 0
             }
 
-            let resolved = await Self.resolveOnlineStreams(videoId: video.id, api: self.api)
-            guard !Task.isCancelled else { return }
+            // Start WKWebView spc= HLS extraction concurrently in background as a safety net for
+            // rare rqh=1-locked videos — cancelled immediately if VisionOS / AndroidVR succeeds!
+            let vid = video.id
+            let wkHLSTask = Task { @MainActor () -> (URL, (unsolved: String, solved: String)?, String?, [HTTPCookie])? in
+                guard let url = await YouTubeWebViewHLSExtractor.shared.priorityExtract(videoId: vid) else {
+                    return nil
+                }
+                let solver = YouTubeWebViewHLSExtractor.shared.extractedNSolver
+                let pot = YouTubeWebViewHLSExtractor.shared.extractedPoToken
+                let cookies = await WKWebsiteDataStore.default().httpCookieStore.allCookies()
+                return (url, solver, pot, cookies)
+            }
+            defer { wkHLSTask.cancel() }
 
-            if resolved.isEmpty {
-                googlePlayerLog.warning("No direct/HLS streams resolved for \(video.id, privacy: .public); falling back")
-                self.isLoading = false
-                self.errorMessage = "Direct stream unavailable — switching player…"
-                self.onUnplayableFallbackToTOS?()
-                return
+            // Fetch fast JS-less InnerTube clients in parallel (~300–500 ms)
+            let api = self.api
+            async let visionFetch = try? api.fetchPlayerInfoVisionOS(videoId: vid)
+            async let vrFetch = try? api.fetchPlayerInfoAndroidVR(videoId: vid)
+            async let androidFetch = try? api.fetchPlayerInfoAndroid(videoId: vid)
+            async let downloadWebFetch = try? api.fetchPlayerInfoForDownload(videoId: vid)
+            async let tvEmbedFetch = try? api.fetchPlayerInfoTVEmbedded(videoId: vid)
+
+            let visionInfo = await visionFetch
+            let vrInfo = await vrFetch
+            let androidInfo = await androidFetch
+            let downloadWebInfo = await downloadWebFetch
+            let tvEmbedInfo = await tvEmbedFetch
+            guard !Task.isCancelled, !self.isStopped else { return }
+
+            // Populate metadata duration/captions early if available
+            let metaDuration = visionInfo?.video.duration
+                ?? vrInfo?.video.duration
+                ?? androidInfo?.video.duration
+                ?? downloadWebInfo?.video.duration
+            if let d = metaDuration, d > 0, self.duration <= 0 {
+                self.duration = d
             }
 
-            self.qualityOptions = resolved
-            let defaultPick = Self.pickInitialQuality(
-                from: resolved,
-                preferredMaxHeight: self.settings.preferredQuality.maxHeight
-            )
-            self.selectedQuality = defaultPick
-            self.pushActiveQualityToWeb(seekOverride: savedPos)
-        }
+            // Record direct progressive HTTPS MP4 URL for external Chrome / Safari ("Open in Chrome")
+            for candidateInfo in [downloadWebInfo, androidInfo, vrInfo, visionInfo].compactMap({ $0 }) {
+                if let directURL = Self.bestDirectMuxedMP4URL(from: candidateInfo) {
+                    self.directBrowserStreamURL = directURL
+                    break
+                }
+            }
 
-        loadAuxiliaryMetadata(videoId: video.id, isOffline: false)
-    }
+            let preferredCap = self.settings.preferredQuality.maxHeight ?? 1080
 
-    private static func pickInitialQuality(
-        from options: [StreamSourceOption],
-        preferredMaxHeight: Int?
-    ) -> StreamSourceOption {
-        let cap = preferredMaxHeight ?? 1080
-        // Prefer 1080p HD or 720p HD direct HTTPS HLS first for instant zero-proxy HD playback!
-        let cappedDirect = options.filter { $0.isDirectHTTPS && $0.height <= cap && $0.height >= 720 }
-        if let bestHD = cappedDirect.max(by: { $0.height < $1.height }) {
-            return bestHD
-        }
-        let cappedAny = options.filter { $0.height <= cap }
-        if let bestCapped = cappedAny.max(by: {
-            if $0.height != $1.height { return $0.height < $1.height }
-            return !$0.isDirectHTTPS && $1.isDirectHTTPS
-        }) {
-            return bestCapped
-        }
-        return options[0]
-    }
-
-    private static func resolveOnlineStreams(
-        videoId: String,
-        api: InnerTubeAPI
-    ) async -> [StreamSourceOption] {
-        struct ClientFetch: @unchecked Sendable {
-            let rank: Int
-            let label: String
-            let ua: String
-            let info: PlayerInfo
-            let allowRqhAdaptive: Bool
-        }
-
-        let fetched: [ClientFetch] = await withTaskGroup(of: ClientFetch?.self) { group in
-            // 0. WebSafari — native macOS AppleWebKit HLS (1080p/720p HD, works even when embed disabled)
-            group.addTask {
-                guard let info = try? await api.fetchPlayerInfoWebSafari(videoId: videoId) else { return nil }
-                return ClientFetch(
-                    rank: 0,
-                    label: "WebSafari",
-                    ua: InnerTubeClients.WebSafari.userAgent,
-                    info: info,
-                    allowRqhAdaptive: false
+            // --- Candidate Family 1: VisionOS H.264 HLS (Token-free 1080p/720p HD, < 0.5s startup!) ---
+            if let visionHLS = visionInfo?.hlsURL {
+                let visionOptions = await Self.buildHLSQualityLadder(
+                    idPrefix: "visionos",
+                    masterURL: visionHLS,
+                    userAgent: InnerTubeClients.VisionOS.userAgent,
+                    maxHeight: 1080,
+                    requiresH264: true,
+                    nSolver: nil,
+                    poToken: nil
                 )
-            }
-            // 1. MWEB — Safari HLS without pot= or embed restrictions (1080p/720p HD)
-            group.addTask {
-                guard let info = try? await api.fetchPlayerInfoMWEB(videoId: videoId) else { return nil }
-                return ClientFetch(
-                    rank: 1,
-                    label: "MWEB",
-                    ua: InnerTubeClients.MWEB.userAgent,
-                    info: info,
-                    allowRqhAdaptive: false
-                )
-            }
-            // 2. TVEmbedded — fast HLS (1080p/720p HD)
-            group.addTask {
-                guard let info = try? await api.fetchPlayerInfoTVEmbedded(videoId: videoId) else { return nil }
-                return ClientFetch(
-                    rank: 2,
-                    label: "TVEmbedded",
-                    ua: InnerTubeClients.WebSafari.userAgent,
-                    info: info,
-                    allowRqhAdaptive: false
-                )
-            }
-            // 3. AndroidVR — HLS + CDN rqh=1-exempt 1080p/720p HD adaptive MP4+M4A
-            group.addTask {
-                guard let info = try? await api.fetchPlayerInfoAndroidVR(videoId: videoId) else { return nil }
-                return ClientFetch(
-                    rank: 3,
-                    label: "AndroidVR",
-                    ua: InnerTubeClients.AndroidVR.userAgent,
-                    info: info,
-                    allowRqhAdaptive: true
-                )
-            }
-            // 4. Android — reliable progressive muxed MP4 fallback
-            group.addTask {
-                guard let info = try? await api.fetchPlayerInfoAndroid(videoId: videoId) else { return nil }
-                return ClientFetch(
-                    rank: 4,
-                    label: "Android",
-                    ua: InnerTubeClients.Android.userAgent,
-                    info: info,
-                    allowRqhAdaptive: false
-                )
-            }
-            // 5. Web — direct browser MP4 fallback
-            group.addTask {
-                guard let info = try? await api.fetchPlayerInfoForDownload(videoId: videoId) else { return nil }
-                return ClientFetch(
-                    rank: 5,
-                    label: "Web",
-                    ua: InnerTubeClients.Web.userAgent,
-                    info: info,
-                    allowRqhAdaptive: false
-                )
-            }
-
-            var list: [ClientFetch] = []
-            for await res in group {
-                if let res { list.append(res) }
-            }
-            return list.sorted { $0.rank < $1.rank }
-        }
-
-        var options: [StreamSourceOption] = []
-        var seenLabels = Set<String>()
-        let bestRawMuxedURL: URL? = fetched.lazy.compactMap { $0.info.bestMuxedDownloadURL }.first {
-            !$0.absoluteString.contains("c=TVHTML5")
-        }
-
-        // A. Native AppleWebKit HTTPS HLS (1080p HD / 720p HD / 480p / 360p + Auto HD)
-        for item in fetched {
-            guard let hlsURL = item.info.hlsURL else { continue }
-            if let manifestText = await fetchText(url: hlsURL, userAgent: item.ua),
-                manifestText.contains("#EXT-X-STREAM-INF")
-            {
-                let hasSeparateAudioGroups = manifestText.contains("#EXT-X-MEDIA:")
-                    && manifestText.localizedCaseInsensitiveContains("TYPE=AUDIO")
-                let baseDir = hlsURL.deletingLastPathComponent()
-                let parsedVariants = parseHLSMasterManifest(manifestText, baseURL: baseDir)
-                let sortedHeights = parsedVariants.keys.filter { $0 >= 240 && $0 <= 2160 }.sorted(by: >)
-
-                for h in sortedHeights {
-                    let label = h >= 1080 ? "\(h)p HD" : (h == 720 ? "720p HD" : "\(h)p")
-                    guard !seenLabels.contains(label) else { continue }
-
-                    if !hasSeparateAudioGroups, let directVariantURL = parsedVariants[h] {
-                        seenLabels.insert(label)
-                        options.append(
-                            StreamSourceOption(
-                                id: "hls-direct-\(item.label)-\(h)",
-                                label: label,
-                                height: h,
-                                videoStreamURL: directVariantURL,
-                                audioStreamURL: nil,
-                                rawExternalURL: bestRawMuxedURL,
-                                isOfflineLocal: false,
-                                isDirectHTTPS: true
-                            )
-                        )
-                    } else if let singleMaster = buildAudioPreservingSingleHeightMaster(
-                        manifestText: manifestText,
-                        masterURL: hlsURL,
-                        targetHeight: h
-                    ),
-                        let localM3U8 = MacLocalStreamServer.shared.registerHLSPlaylist(singleMaster)
-                    {
-                        seenLabels.insert(label)
-                        options.append(
-                            StreamSourceOption(
-                                id: "hls-master-\(item.label)-\(h)",
-                                label: label,
-                                height: h,
-                                videoStreamURL: localM3U8,
-                                audioStreamURL: nil,
-                                rawExternalURL: bestRawMuxedURL,
-                                isOfflineLocal: false,
-                                isDirectHTTPS: false
-                            )
-                        )
+                let pick = Self.pickPreferredOption(from: visionOptions, preferredMaxHeight: preferredCap)
+                if let pick {
+                    self.qualityOptions = visionOptions
+                    self.selectedQuality = pick
+                    if await self.mountStreamOption(pick, initialSeek: savedPos, autoPlay: true, timeoutSeconds: 7.5) {
+                        googlePlayerLog.notice("✅ Playing via VisionOS HLS (\(pick.label, privacy: .public))")
+                        wkHLSTask.cancel()
+                        return
                     }
                 }
+            }
+            guard !Task.isCancelled, !self.isStopped else { return }
 
-                // Always include Direct HTTPS Auto HD master playlist (zero localhost!)
-                let maxH = sortedHeights.first ?? 1080
-                let autoLabel = "Auto (\(maxH >= 720 ? "\(maxH)p HD" : "\(maxH)p"))"
-                if !seenLabels.contains(autoLabel) {
-                    seenLabels.insert(autoLabel)
-                    options.append(
-                        StreamSourceOption(
-                            id: "hls-auto-\(item.label)",
-                            label: autoLabel,
-                            height: maxH,
-                            videoStreamURL: hlsURL,
-                            audioStreamURL: nil,
-                            rawExternalURL: bestRawMuxedURL,
-                            isOfflineLocal: false,
-                            isDirectHTTPS: true
-                        )
+            // --- Candidate Family 2: TVEmbedded HLS (for age-gated / embed-friendly videos) ---
+            if let tvHLS = tvEmbedInfo?.hlsURL {
+                let tvOptions = await Self.buildHLSQualityLadder(
+                    idPrefix: "tvembed",
+                    masterURL: tvHLS,
+                    userAgent: InnerTubeClients.Web.userAgent,
+                    maxHeight: 1080,
+                    requiresH264: true,
+                    nSolver: nil,
+                    poToken: nil
+                )
+                if let pick = Self.pickPreferredOption(from: tvOptions, preferredMaxHeight: preferredCap) {
+                    self.qualityOptions = tvOptions
+                    self.selectedQuality = pick
+                    if await self.mountStreamOption(pick, initialSeek: savedPos, autoPlay: true, timeoutSeconds: 6.5) {
+                        googlePlayerLog.notice("✅ Playing via TVEmbedded HLS (\(pick.label, privacy: .public))")
+                        wkHLSTask.cancel()
+                        return
+                    }
+                }
+            }
+            guard !Task.isCancelled, !self.isStopped else { return }
+
+            // --- Candidate Family 3: AndroidVR Adaptive 1080p/720p H.264 + M4A Composition ---
+            if let vrInfo {
+                let vrOptions = Self.buildAdaptiveAndMuxedOptions(
+                    from: vrInfo,
+                    idPrefix: "androidvr",
+                    userAgent: InnerTubeClients.AndroidVR.userAgent
+                )
+                if let pick = Self.pickPreferredOption(from: vrOptions, preferredMaxHeight: preferredCap) {
+                    self.qualityOptions = vrOptions
+                    self.selectedQuality = pick
+                    if await self.mountStreamOption(pick, initialSeek: savedPos, autoPlay: true, timeoutSeconds: 7.5) {
+                        googlePlayerLog.notice("✅ Playing via AndroidVR (\(pick.label, privacy: .public))")
+                        wkHLSTask.cancel()
+                        return
+                    }
+                }
+            }
+            guard !Task.isCancelled, !self.isStopped else { return }
+
+            // --- Candidate Family 4: Direct Progressive Muxed MP4 (Android / DownloadWeb / VR) ---
+            var progressiveOptions: [StreamQualityOption] = []
+            for (prefix, ua, infoOpt) in [
+                ("android", InnerTubeClients.Android.userAgent, androidInfo),
+                ("web", InnerTubeClients.Web.userAgent, downloadWebInfo),
+                ("vr-mux", InnerTubeClients.AndroidVR.userAgent, vrInfo),
+            ] {
+                guard let info = infoOpt, let muxURL = Self.bestDirectMuxedMP4URL(from: info) else { continue }
+                let h = info.formats.first(where: { $0.mimeType.contains(", ") && $0.url != nil })?.height ?? 360
+                progressiveOptions.append(
+                    StreamQualityOption(
+                        id: "\(prefix)-mux-\(h)",
+                        label: h >= 720 ? "\(h)p HD" : "\(max(360, h))p",
+                        height: max(360, h),
+                        backing: .progressiveMP4(url: muxURL, userAgent: ua)
                     )
+                )
+            }
+            for prog in progressiveOptions {
+                guard !Task.isCancelled, !self.isStopped else { return }
+                self.qualityOptions = [prog]
+                self.selectedQuality = prog
+                if await self.mountStreamOption(prog, initialSeek: savedPos, autoPlay: true, timeoutSeconds: 6.5) {
+                    googlePlayerLog.notice("✅ Playing via Progressive MP4 (\(prog.label, privacy: .public))")
+                    wkHLSTask.cancel()
+                    return
+                }
+            }
+
+            // --- Candidate Family 5: WKWebView spc=-Authenticated HLS + nSolver + poToken ---
+            if let (wkMasterURL, solver, pot, cookies) = await wkHLSTask.value,
+                !Task.isCancelled, !self.isStopped
+            {
+                self.activeWebViewCookies = cookies
+                let safariUA =
+                    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15"
+                let wkOptions = await Self.buildHLSQualityLadder(
+                    idPrefix: "wkhls",
+                    masterURL: wkMasterURL,
+                    userAgent: safariUA,
+                    maxHeight: 1080,
+                    requiresH264: false,
+                    nSolver: solver,
+                    poToken: pot
+                )
+                if let pick = Self.pickPreferredOption(from: wkOptions, preferredMaxHeight: preferredCap) {
+                    self.qualityOptions = wkOptions
+                    self.selectedQuality = pick
+                    if await self.mountStreamOption(pick, initialSeek: savedPos, autoPlay: true, timeoutSeconds: 9.0) {
+                        googlePlayerLog.notice("✅ Playing via WKWebView spc= HLS (\(pick.label, privacy: .public))")
+                        return
+                    }
+                }
+            }
+
+            guard !Task.isCancelled, !self.isStopped else { return }
+            googlePlayerLog.warning("All native streams failed for \(vid, privacy: .public); falling back to YouTube embed")
+            self.isLoading = false
+            self.errorMessage = "Switching to YouTube compatibility player…"
+            self.onUnplayableFallbackToTOS?()
+        }
+    }
+
+    // MARK: - Mounting Stream Options onto AVPlayer
+
+    private func mountStreamOption(
+        _ option: StreamQualityOption,
+        initialSeek: Double,
+        autoPlay: Bool,
+        timeoutSeconds: Double
+    ) async -> Bool {
+        guard !isStopped, !Task.isCancelled else { return false }
+
+        let item: AVPlayerItem
+        switch option.backing {
+        case .localFile(let fileURL):
+            activeProxyLoader = nil
+            item = AVPlayerItem(url: fileURL)
+
+        case .hlsMaster(let masterURL, let ua, let maxH, let requiresH264, let nUnsolved, let nSolved, let poToken):
+            guard let proxyURL = masterURL.proxyURL else { return false }
+            let solver: (unsolved: String, solved: String)? = {
+                if let u = nUnsolved, let s = nSolved { return (u, s) }
+                return nil
+            }()
+            let loader = YTHLSProxyLoader(
+                ua: ua,
+                nSolver: solver,
+                webViewCookies: activeWebViewCookies,
+                selectedLanguageContentID: nil,
+                poToken: poToken,
+                maximumVideoHeight: maxH,
+                requiredVideoCodec: requiresH264 ? "avc1" : nil
+            )
+            activeProxyLoader = loader
+            let asset = AVURLAsset(url: proxyURL)
+            asset.resourceLoader.setDelegate(loader, queue: DispatchQueue.global(qos: .userInitiated))
+            item = AVPlayerItem(asset: asset)
+            if let capH = maxH {
+                item.preferredMaximumResolution = CGSize(width: CGFloat(capH) * 4, height: CGFloat(capH))
+            }
+
+        case .hlsVariant(let variantURL, let ua, let nUnsolved, let nSolved, let poToken):
+            guard let proxyURL = variantURL.proxyURL else { return false }
+            let solver: (unsolved: String, solved: String)? = {
+                if let u = nUnsolved, let s = nSolved { return (u, s) }
+                return nil
+            }()
+            let loader = YTHLSProxyLoader(
+                ua: ua,
+                nSolver: solver,
+                webViewCookies: activeWebViewCookies,
+                selectedLanguageContentID: nil,
+                poToken: poToken
+            )
+            activeProxyLoader = loader
+            let asset = AVURLAsset(url: proxyURL)
+            asset.resourceLoader.setDelegate(loader, queue: DispatchQueue.global(qos: .userInitiated))
+            item = AVPlayerItem(asset: asset)
+
+        case .adaptiveComposition(let videoURL, let audioURL, let ua):
+            activeProxyLoader = nil
+            guard let compItem = await Self.buildAdaptiveCompositionItem(
+                videoURL: videoURL,
+                audioURL: audioURL,
+                userAgent: ua,
+                timeoutSeconds: min(6.0, timeoutSeconds)
+            ) else {
+                return false
+            }
+            item = compItem
+
+        case .progressiveMP4(let mp4URL, let ua):
+            activeProxyLoader = nil
+            let headers: [String: String] = [
+                "User-Agent": ua,
+                "Origin": "https://www.youtube.com",
+                "Referer": "https://www.youtube.com/",
+            ]
+            let asset = AVURLAsset(
+                url: mp4URL,
+                options: ["AVURLAssetHTTPHeaderFieldsKey": headers]
+            )
+            item = AVPlayerItem(asset: asset)
+        }
+
+        guard !isStopped, !Task.isCancelled else { return false }
+        item.audioTimePitchAlgorithm = .spectral
+        item.preferredForwardBufferDuration = 1.0
+
+        attachItemEndObserver(to: item)
+        player.replaceCurrentItem(with: item)
+        player.volume = volume
+        player.isMuted = isMuted
+
+        let becameReady = await Self.awaitItemReady(item: item, timeoutSeconds: timeoutSeconds)
+        guard becameReady, !isStopped, !Task.isCancelled else {
+            return false
+        }
+
+        let itemDur = item.duration.seconds
+        if itemDur.isFinite && itemDur > 0 {
+            duration = itemDur
+        }
+        if initialSeek > 0.4 {
+            let target = CMTime(seconds: initialSeek, preferredTimescale: 600)
+            await player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+            currentTime = initialSeek
+        }
+        isLoading = false
+        errorMessage = nil
+        if autoPlay {
+            player.playImmediately(atRate: Float(settings.playbackSpeed))
+            isPlaying = true
+        }
+        Task { [weak item] in
+            try? await Task.sleep(for: .seconds(4))
+            item?.preferredForwardBufferDuration = 0
+        }
+        return true
+    }
+
+    private static func awaitItemReady(item: AVPlayerItem, timeoutSeconds: Double) async -> Bool {
+        if item.status == .readyToPlay { return true }
+        if item.status == .failed { return false }
+        let stream = item.statusStream
+
+        return await withTaskGroup(of: Bool.self) { group in
+            group.addTask {
+                for await status in stream {
+                    switch status {
+                    case .readyToPlay:
+                        return true
+                    case .failed:
+                        return false
+                    case .unknown:
+                        continue
+                    @unknown default:
+                        continue
+                    }
+                }
+                return false
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(max(1.0, timeoutSeconds) * 1_000_000_000))
+                return false
+            }
+            let first = await group.next() ?? false
+            group.cancelAll()
+            return first
+        }
+    }
+
+    private struct SendableItemBox: @unchecked Sendable {
+        let item: AVPlayerItem
+    }
+
+    private static func buildAdaptiveCompositionItem(
+        videoURL: URL,
+        audioURL: URL,
+        userAgent: String,
+        timeoutSeconds: Double
+    ) async -> AVPlayerItem? {
+        let cleanVidURL = stripALRParameter(videoURL)
+        let cleanAudURL = stripALRParameter(audioURL)
+
+        let boxed: SendableItemBox? = await withTaskGroup(of: SendableItemBox?.self) { group in
+            group.addTask {
+                let headers: [String: String] = [
+                    "User-Agent": userAgent,
+                    "Origin": "https://www.youtube.com",
+                    "Referer": "https://www.youtube.com/",
+                ]
+                let opts: [String: Any] = ["AVURLAssetHTTPHeaderFieldsKey": headers]
+                let vAsset = AVURLAsset(url: cleanVidURL, options: opts)
+                let aAsset = AVURLAsset(url: cleanAudURL, options: opts)
+
+                guard let vTracks = try? await vAsset.loadTracks(withMediaType: .video),
+                    let vTrack = vTracks.first,
+                    let aTracks = try? await aAsset.loadTracks(withMediaType: .audio),
+                    let aTrack = aTracks.first,
+                    let vDur = try? await vAsset.load(.duration),
+                    let aDur = try? await aAsset.load(.duration)
+                else {
+                    return nil
                 }
 
-                if !options.isEmpty {
-                    break
+                let composition = AVMutableComposition()
+                guard let compVideo = composition.addMutableTrack(
+                    withMediaType: .video,
+                    preferredTrackID: kCMPersistentTrackID_Invalid
+                ),
+                    let compAudio = composition.addMutableTrack(
+                        withMediaType: .audio,
+                        preferredTrackID: kCMPersistentTrackID_Invalid
+                    )
+                else {
+                    return nil
                 }
+
+                let effectiveDuration = CMTimeMinimum(vDur, aDur)
+                let insertDur = (effectiveDuration.isNumeric && effectiveDuration.seconds > 0) ? effectiveDuration : vDur
+                do {
+                    try compVideo.insertTimeRange(CMTimeRange(start: .zero, duration: insertDur), of: vTrack, at: .zero)
+                    try compAudio.insertTimeRange(CMTimeRange(start: .zero, duration: insertDur), of: aTrack, at: .zero)
+                } catch {
+                    return nil
+                }
+                return SendableItemBox(item: AVPlayerItem(asset: composition))
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(max(1.5, timeoutSeconds) * 1_000_000_000))
+                return nil
+            }
+            let res = await group.next() ?? nil
+            group.cancelAll()
+            return res
+        }
+
+        return boxed?.item
+    }
+
+    // MARK: - Option Builders
+
+    private static func buildHLSQualityLadder(
+        idPrefix: String,
+        masterURL: URL,
+        userAgent: String,
+        maxHeight: Int?,
+        requiresH264: Bool,
+        nSolver: (unsolved: String, solved: String)?,
+        poToken: String?
+    ) async -> [StreamQualityOption] {
+        var req = URLRequest(url: masterURL, timeoutInterval: 5.5)
+        req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue("https://www.youtube.com", forHTTPHeaderField: "Origin")
+        req.setValue("https://www.youtube.com/", forHTTPHeaderField: "Referer")
+
+        var parsedVariants: [Int: URL] = [:]
+        if let (data, resp) = try? await URLSession.shared.data(for: req),
+            let http = resp as? HTTPURLResponse,
+            http.statusCode == 200,
+            let rawText = String(data: data, encoding: .utf8)
+        {
+            let filteredText = filterHLSMasterManifest(
+                rawText,
+                maximumHeight: maxHeight,
+                requiredVideoCodec: requiresH264 ? "avc1" : nil
+            )
+            let variants = parseHLSMasterManifest(filteredText, baseURL: masterURL)
+            if let cap = maxHeight {
+                parsedVariants = variants.filter { $0.key <= cap }
             } else {
-                // Master manifest couldn't be pre-parsed in Swift; still offer Direct HTTPS Auto HLS
-                let autoLabel = "Auto HD"
-                if !seenLabels.contains(autoLabel) {
-                    seenLabels.insert(autoLabel)
-                    options.append(
-                        StreamSourceOption(
-                            id: "hls-raw-\(item.label)",
-                            label: autoLabel,
-                            height: 1080,
-                            videoStreamURL: hlsURL,
-                            audioStreamURL: nil,
-                            rawExternalURL: bestRawMuxedURL,
-                            isOfflineLocal: false,
-                            isDirectHTTPS: true
-                        )
-                    )
-                    break
-                }
+                parsedVariants = variants
             }
         }
 
-        // B. Crisp Adaptive HD MP4 + M4A streams (AndroidVR is CDN-exempt from rqh=1!)
-        for item in fetched {
-            guard !item.info.containsSabrFormats else { continue }
-            if item.info.containsRqhAdaptiveFormats && !item.allowRqhAdaptive {
-                continue
-            }
-            let audioFmt = item.info.formats
-                .filter { $0.mimeType.hasPrefix("audio/mp4") && $0.url != nil }
-                .sorted { ($0.bitrate ?? 0) > ($1.bitrate ?? 0) }
-                .first
-            guard let rawAudioURL = audioFmt?.url,
-                let proxiedAudio = MacLocalStreamServer.shared.registerRemoteStream(
-                    url: rawAudioURL,
-                    userAgent: item.ua,
-                    mimeType: "audio/mp4"
-                )
-            else { continue }
+        var options: [StreamQualityOption] = []
+        let sortedHeights = parsedVariants.keys.sorted(by: >)
+        let topH = sortedHeights.first ?? (maxHeight ?? 1080)
+        let autoLabel = topH >= 720 ? "Auto (\(topH)p HD)" : "Auto"
 
-            let videoFormats = item.info.formats
+        // Master ABR option (preserves #EXT-X-MEDIA separate audio renditions cleanly!)
+        options.append(
+            StreamQualityOption(
+                id: "\(idPrefix)-auto",
+                label: autoLabel,
+                height: topH,
+                backing: .hlsMaster(
+                    url: masterURL,
+                    userAgent: userAgent,
+                    maxHeight: maxHeight,
+                    requiresH264: requiresH264,
+                    nUnsolved: nSolver?.unsolved,
+                    nSolved: nSolver?.solved,
+                    poToken: poToken
+                )
+            )
+        )
+
+        // Explicit capped resolutions using master manifest (keeps separate audio tracks intact!)
+        for h in sortedHeights {
+            let lbl = h >= 720 ? "\(h)p HD" : "\(h)p"
+            options.append(
+                StreamQualityOption(
+                    id: "\(idPrefix)-\(h)p",
+                    label: lbl,
+                    height: h,
+                    backing: .hlsMaster(
+                        url: masterURL,
+                        userAgent: userAgent,
+                        maxHeight: h,
+                        requiresH264: requiresH264,
+                        nUnsolved: nSolver?.unsolved,
+                        nSolved: nSolver?.solved,
+                        poToken: poToken
+                    )
+                )
+            )
+        }
+        return options
+    }
+
+    private static func buildAdaptiveAndMuxedOptions(
+        from info: PlayerInfo,
+        idPrefix: String,
+        userAgent: String
+    ) -> [StreamQualityOption] {
+        guard !info.containsSabrFormats else { return [] }
+        var options: [StreamQualityOption] = []
+        var seenHeights = Set<Int>()
+
+        if let bestAudio = info.formats
+            .filter({ $0.mimeType.hasPrefix("audio/mp4") && $0.url != nil })
+            .sorted(by: { ($0.bitrate ?? 0) > ($1.bitrate ?? 0) })
+            .first?.url
+        {
+            let h264Videos = info.formats
                 .filter {
                     $0.mimeType.hasPrefix("video/mp4")
                         && !$0.mimeType.contains(", ")
                         && $0.mimeType.contains("avc1")
-                        && $0.url != nil
-                        && $0.height >= 480
+                        && $0.height >= 240
                         && $0.height <= 1080
+                        && $0.url != nil
                 }
                 .sorted { ($0.height, $0.bitrate ?? 0) > ($1.height, $1.bitrate ?? 0) }
 
-            for fmt in videoFormats {
-                guard let rawVideoURL = fmt.url,
-                    let proxiedVideo = MacLocalStreamServer.shared.registerRemoteStream(
-                        url: rawVideoURL,
-                        userAgent: item.ua,
-                        mimeType: "video/mp4"
-                    )
-                else { continue }
-                let baseLabel = fmt.height >= 720 ? "\(fmt.height)p HD" : "\(fmt.height)p"
-                let label = seenLabels.contains(baseLabel) ? "\(baseLabel) (MP4)" : baseLabel
-                guard !seenLabels.contains(label) else { continue }
-                seenLabels.insert(label)
+            for fmt in h264Videos where !seenHeights.contains(fmt.height) {
+                guard let vURL = fmt.url else { continue }
+                seenHeights.insert(fmt.height)
+                let lbl = fmt.height >= 720 ? "\(fmt.height)p HD" : "\(fmt.height)p"
                 options.append(
-                    StreamSourceOption(
-                        id: "adaptive-\(item.label)-\(fmt.height)",
-                        label: label,
+                    StreamQualityOption(
+                        id: "\(idPrefix)-adaptive-\(fmt.height)p",
+                        label: lbl,
                         height: fmt.height,
-                        videoStreamURL: proxiedVideo,
-                        audioStreamURL: proxiedAudio,
-                        rawExternalURL: bestRawMuxedURL ?? rawVideoURL,
-                        isOfflineLocal: false,
-                        isDirectHTTPS: false
+                        backing: .adaptiveComposition(videoURL: vURL, audioURL: bestAudio, userAgent: userAgent)
                     )
                 )
             }
         }
 
-        // C. Direct progressive muxed MP4 fallback (both Direct HTTPS + Local Proxy)
-        for item in fetched {
-            let muxedFormats = item.info.formats.filter {
+        if let muxURL = bestDirectMuxedMP4URL(from: info) {
+            let muxH = info.formats.first(where: { $0.mimeType.contains(", ") && $0.url != nil })?.height ?? 360
+            if !seenHeights.contains(muxH) {
+                options.append(
+                    StreamQualityOption(
+                        id: "\(idPrefix)-muxed-\(muxH)p",
+                        label: "\(max(360, muxH))p",
+                        height: max(360, muxH),
+                        backing: .progressiveMP4(url: muxURL, userAgent: userAgent)
+                    )
+                )
+            }
+        }
+
+        return options
+    }
+
+    private static func pickPreferredOption(
+        from options: [StreamQualityOption],
+        preferredMaxHeight: Int
+    ) -> StreamQualityOption? {
+        guard !options.isEmpty else { return nil }
+        // If there is an Auto master option and preferredMaxHeight >= 1080, start on Auto (1080p HD)
+        if preferredMaxHeight >= 1080, let autoOpt = options.first(where: { $0.id.hasSuffix("-auto") }) {
+            return autoOpt
+        }
+        let nonAuto = options.filter { !$0.id.hasSuffix("-auto") }
+        if let capped = nonAuto.filter({ $0.height <= preferredMaxHeight }).max(by: { $0.height < $1.height }) {
+            return capped
+        }
+        return options.first
+    }
+
+    static func bestDirectMuxedMP4URL(from info: PlayerInfo) -> URL? {
+        let muxedCandidates = info.formats
+            .filter {
                 $0.mimeType.hasPrefix("video/mp4")
                     && $0.mimeType.contains(", ")
                     && $0.url != nil
-                    && !($0.url?.absoluteString.contains("c=TVHTML5") ?? true)
-            }.sorted { ($0.height, $0.bitrate ?? 0) > ($1.height, $1.bitrate ?? 0) }
-
-            for fmt in muxedFormats {
-                guard let rawURL = fmt.url else { continue }
-                let h = max(360, fmt.height)
-                // Direct HTTPS progressive MP4 (same URL that plays in Chrome!)
-                let directLabel = seenLabels.contains("\(h)p") ? "\(h)p Direct" : "\(h)p"
-                if !seenLabels.contains(directLabel) {
-                    seenLabels.insert(directLabel)
-                    options.append(
-                        StreamSourceOption(
-                            id: "muxed-https-\(item.label)-\(h)",
-                            label: directLabel,
-                            height: h,
-                            videoStreamURL: Self.strippingAlr(rawURL),
-                            audioStreamURL: nil,
-                            rawExternalURL: Self.strippingAlr(rawURL),
-                            isOfflineLocal: false,
-                            isDirectHTTPS: true
-                        )
-                    )
-                }
-                // Proxied progressive MP4 with exact client UA as final safety net
-                if let proxied = MacLocalStreamServer.shared.registerRemoteStream(
-                    url: rawURL,
-                    userAgent: item.ua,
-                    mimeType: "video/mp4"
-                ) {
-                    let proxyLabel = "\(h)p Alt"
-                    if !seenLabels.contains(proxyLabel) {
-                        seenLabels.insert(proxyLabel)
-                        options.append(
-                            StreamSourceOption(
-                                id: "muxed-proxy-\(item.label)-\(h)",
-                                label: proxyLabel,
-                                height: h,
-                                videoStreamURL: proxied,
-                                audioStreamURL: nil,
-                                rawExternalURL: Self.strippingAlr(rawURL),
-                                isOfflineLocal: false,
-                                isDirectHTTPS: false
-                            )
-                        )
-                    }
-                }
+                    && !($0.url?.absoluteString.contains("c=TVHTML5") ?? false)
             }
-        }
+            .sorted { ($0.height, $0.bitrate ?? 0) > ($1.height, $1.bitrate ?? 0) }
 
-        // Sort highest resolution first (1080p HD -> 720p HD -> 480p -> 360p), preferring Direct HTTPS at ties
-        return options.sorted { lhs, rhs in
-            if lhs.height != rhs.height { return lhs.height > rhs.height }
-            if lhs.isDirectHTTPS != rhs.isDirectHTTPS { return lhs.isDirectHTTPS }
-            return (lhs.audioStreamURL == nil) && (rhs.audioStreamURL != nil)
+        if let best = muxedCandidates.first?.url {
+            return stripALRParameter(best)
         }
+        if let fallback = info.bestMuxedDownloadURL,
+            !fallback.absoluteString.contains("c=TVHTML5")
+        {
+            return stripALRParameter(fallback)
+        }
+        return nil
     }
 
-    private static func fetchText(url: URL, userAgent: String) async -> String? {
-        var req = URLRequest(url: url)
-        req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
-        guard let (data, resp) = try? await hlsFetchSession.data(for: req),
-            let http = resp as? HTTPURLResponse,
-            (200..<300).contains(http.statusCode),
-            let text = String(data: data, encoding: .utf8),
-            !text.isEmpty
-        else { return nil }
-        return text
-    }
-
-    /// Builds a single-resolution HLS master playlist that preserves all `#EXT-X-MEDIA:TYPE=AUDIO`
-    /// renditions (preventing silent audio on multi-track videos) and absolutizes all relative URIs
-    /// against `masterURL`.
-    private static func buildAudioPreservingSingleHeightMaster(
-        manifestText: String,
-        masterURL: URL,
-        targetHeight: Int
-    ) -> String? {
-        let baseDir = masterURL.deletingLastPathComponent()
-        func absolutize(_ raw: String) -> String {
-            if raw.hasPrefix("http://") || raw.hasPrefix("https://") { return raw }
-            return URL(string: raw, relativeTo: baseDir)?.absoluteURL.absoluteString ?? raw
-        }
-
-        let lines = manifestText.components(separatedBy: .newlines)
-        var headerAndAudioLines: [String] = []
-        var matchingBlocks: [(isH264: Bool, infLine: String, uriLine: String)] = []
-
-        var i = 0
-        while i < lines.count {
-            let trimmed = lines[i].trimmingCharacters(in: .whitespaces)
-            if trimmed.isEmpty {
-                i += 1
-                continue
-            }
-            if trimmed.hasPrefix("#EXT-X-STREAM-INF:") {
-                var height: Int?
-                if let r = trimmed.range(of: #"RESOLUTION=\d+x(\d+)"#, options: .regularExpression) {
-                    height = String(trimmed[r]).components(separatedBy: "x").last.flatMap(Int.init)
-                }
-                let isH264 = trimmed.localizedCaseInsensitiveContains("avc1")
-                var j = i + 1
-                while j < lines.count {
-                    let cand = lines[j].trimmingCharacters(in: .whitespaces)
-                    if !cand.isEmpty && !cand.hasPrefix("#") { break }
-                    j += 1
-                }
-                if j < lines.count, height == targetHeight {
-                    let absURI = absolutize(lines[j].trimmingCharacters(in: .whitespaces))
-                    matchingBlocks.append((isH264: isH264, infLine: trimmed, uriLine: absURI))
-                }
-                i = j + 1
-                continue
-            }
-
-            if trimmed.hasPrefix("#EXT-X-MEDIA:") {
-                var updated = trimmed
-                if let uriRange = updated.range(of: #"URI="([^"]+)""#, options: .regularExpression) {
-                    let matchStr = String(updated[uriRange])
-                    let inner = String(matchStr.dropFirst(5).dropLast(1))
-                    let absInner = absolutize(inner)
-                    updated.replaceSubrange(uriRange, with: "URI=\"\(absInner)\"")
-                }
-                headerAndAudioLines.append(updated)
-            } else if trimmed.hasPrefix("#EXT") {
-                headerAndAudioLines.append(trimmed)
-            }
-            i += 1
-        }
-
-        guard let chosen = matchingBlocks.first(where: { $0.isH264 }) ?? matchingBlocks.first else {
-            return nil
-        }
-        var out = headerAndAudioLines
-        if !out.contains(where: { $0.hasPrefix("#EXTM3U") }) {
-            out.insert("#EXTM3U", at: 0)
-        }
-        out.append(chosen.infLine)
-        out.append(chosen.uriLine)
-        return out.joined(separator: "\n") + "\n"
-    }
-
-    private static func strippingAlr(_ url: URL) -> URL {
+    static func stripALRParameter(_ url: URL) -> URL {
         guard var comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
             let items = comps.queryItems,
             items.contains(where: { $0.name == "alr" })
@@ -825,13 +1152,18 @@ public final class MacGooglePlayerViewModel: NSObject {
         return comps.url ?? url
     }
 
+    // MARK: - Auxiliary Metadata (Related Videos with Search Fallback + SponsorBlock)
+
     private func loadAuxiliaryMetadata(videoId: String, isOffline: Bool) {
         guard !isOffline else { return }
         comments.load(videoId: videoId)
+        let videoTitle = video.title
+        let channelTitle = video.channelTitle
         metadataTask?.cancel()
         metadataTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            async let nextFetch = try? self.api.fetchNextInfo(videoId: videoId)
+
+            // SponsorBlock
             if self.settings.sponsorBlockEnabled, !self.settings.activeSponsorCategories.isEmpty {
                 let excluded = self.video.channelId.map {
                     self.settings.sponsorBlockExcludedChannels.keys.contains($0)
@@ -845,10 +1177,33 @@ public final class MacGooglePlayerViewModel: NSObject {
                     }
                 }
             }
-            if let next = await nextFetch, !Task.isCancelled {
-                self.relatedVideos = next.relatedVideos
-                self.chapters = next.chapters
-                self.likeStatus = next.likeStatus
+
+            guard !Task.isCancelled else { return }
+
+            // Related videos + chapters (cache-first, then /next, then search fallback if YouTube /next returns 0)
+            let cached = await VideoPreloadCache.shared.consume(videoId: videoId)
+            if let cachedNext = cached.nextInfo {
+                self.relatedVideos = cachedNext.relatedVideos.filter { $0.id != videoId }
+                self.chapters = cachedNext.chapters
+                self.likeStatus = cachedNext.likeStatus
+            } else if let fresh = try? await self.api.fetchNextInfo(videoId: videoId), !Task.isCancelled {
+                await VideoPreloadCache.shared.store(nextInfo: fresh, for: videoId)
+                self.relatedVideos = fresh.relatedVideos.filter { $0.id != videoId }
+                self.chapters = fresh.chapters
+                self.likeStatus = fresh.likeStatus
+            }
+
+            if self.relatedVideos.isEmpty, !Task.isCancelled {
+                let fallbackQuery = !videoTitle.isEmpty ? videoTitle : channelTitle
+                if !fallbackQuery.isEmpty,
+                    let searchResult = try? await self.api.search(query: fallbackQuery),
+                    !Task.isCancelled
+                {
+                    let filtered = searchResult.videos.filter { $0.id != videoId }
+                    if !filtered.isEmpty {
+                        self.relatedVideos = Array(filtered.prefix(25))
+                    }
+                }
             }
         }
     }
@@ -886,848 +1241,5 @@ public final class MacGooglePlayerViewModel: NSObject {
             currentToastSegment = nil
         }
     }
-
-    // MARK: - Web Shell & JS Bridge
-
-    private func pushActiveQualityToWeb(seekOverride: Double) {
-        guard let active = selectedQuality else { return }
-        // Hide redundant fallback entries (like "360p Alt" or "Offline Local Stream") from menu unless active
-        let menuOptions = qualityOptions.filter {
-            !$0.label.hasSuffix(" Alt") && !$0.label.contains("(Local Stream)") || $0.id == active.id
-        }
-        let qualitiesArray: [[String: Any]] = menuOptions.map { opt in
-            [
-                "id": opt.id,
-                "label": opt.label,
-                "videoURL": opt.videoStreamURL.absoluteString,
-                "audioURL": opt.audioStreamURL?.absoluteString ?? "",
-            ]
-        }
-        let payload: [String: Any] = [
-            "selectedId": active.id,
-            "videoURL": active.videoStreamURL.absoluteString,
-            "audioURL": active.audioStreamURL?.absoluteString ?? "",
-            "startTime": max(0, seekOverride),
-            "speed": settings.playbackSpeed,
-            "loop": settings.loopEnabled,
-            "objectFit": settings.videoGravityMode == .fill ? "cover" : "contain",
-            "qualities": qualitiesArray,
-        ]
-        guard let data = try? JSONSerialization.data(withJSONObject: payload),
-            let json = String(data: data, encoding: .utf8)
-        else { return }
-
-        if isHTMLMounted {
-            evalJS("window.__stGoogle && window.__stGoogle.loadSource(\(json));")
-        } else {
-            pendingSourcePayloadJSON = json
-        }
-    }
-
-    private func evalJS(_ script: String) {
-        webView.evaluateJavaScript(script, completionHandler: nil)
-    }
-
-    private func mountGooglePlayerShell(forOfflineFile offlineFile: URL?) {
-        if offlineFile != nil {
-            let shellURL = FileManager.default.temporaryDirectory
-                .appendingPathComponent("smarttube-google-player-v61.html")
-            if (try? Self.googlePlayerHTML.write(to: shellURL, atomically: true, encoding: .utf8)) != nil {
-                webView.loadFileURL(shellURL, allowingReadAccessTo: URL(fileURLWithPath: "/"))
-                return
-            }
-        }
-        webView.loadHTMLString(Self.googlePlayerHTML, baseURL: URL(string: "https://www.youtube.com/"))
-    }
-}
-
-// MARK: - WKNavigationDelegate & Script Messages
-
-extension MacGooglePlayerViewModel {
-    fileprivate func handleNavigationFinished() {
-        isHTMLMounted = true
-        if let pending = pendingSourcePayloadJSON {
-            pendingSourcePayloadJSON = nil
-            evalJS("window.__stGoogle && window.__stGoogle.loadSource(\(pending));")
-        }
-    }
-
-    fileprivate func handleWebMessageJSON(_ rawJSON: String) {
-        guard let data = rawJSON.data(using: .utf8),
-            let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-            let type = body["type"] as? String
-        else { return }
-        switch type {
-        case "ready":
-            isLoading = false
-            errorMessage = nil
-            if let dur = body["duration"] as? Double, dur > 0 {
-                duration = dur
-            }
-        case "state":
-            isLoading = (body["buffering"] as? Bool) == true
-            isPlaying = (body["playing"] as? Bool) == true
-            if let t = body["currentTime"] as? Double {
-                currentTime = t
-                evaluateSponsorBlock(at: t)
-            }
-            if let d = body["duration"] as? Double, d > 0 {
-                duration = d
-            }
-        case "selectQuality":
-            if let qid = body["id"] as? String,
-                let match = qualityOptions.first(where: { $0.id == qid })
-            {
-                selectQuality(match)
-            }
-        case "speedChanged":
-            if let spd = body["speed"] as? Double, spd > 0 {
-                settings.playbackSpeed = spd
-            }
-        case "toggleFullscreen":
-            onToggleFullscreen?()
-        case "togglePiP":
-            onTogglePiP?()
-        case "download":
-            onRequestDownload?()
-        case "openChrome":
-            if let onOpenInChrome {
-                onOpenInChrome()
-            } else {
-                _ = openCurrentStreamInGoogleChrome()
-            }
-        case "ended":
-            isPlaying = false
-            onVideoEnded?()
-        case "fatalError":
-            let code = body["code"] as? Int ?? 0
-            let failedSrc = body["src"] as? String ?? ""
-            googlePlayerLog.warning(
-                "GooglePlayer media error code=\(code, privacy: .public) src=\(failedSrc.prefix(90), privacy: .public)"
-            )
-            if let current = selectedQuality {
-                failedOptionIDs.insert(current.id)
-            }
-            // Automatically step through remaining untried stream options before ever falling back!
-            if let nextCandidate = qualityOptions.first(where: { !failedOptionIDs.contains($0.id) }) {
-                selectQuality(nextCandidate)
-            } else {
-                isLoading = false
-                if selectedQuality?.isOfflineLocal == true {
-                    errorMessage = "Could not open downloaded MP4 file."
-                } else {
-                    onUnplayableFallbackToTOS?()
-                }
-            }
-        default:
-            break
-        }
-    }
-}
-
-private final class GoogleNavigationDelegate: NSObject, WKNavigationDelegate, @unchecked Sendable {
-    weak var target: MacGooglePlayerViewModel?
-
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        MainActor.assumeIsolated { [weak target] in
-            target?.handleNavigationFinished()
-        }
-    }
-}
-
-private final class WeakScriptMessageProxy: NSObject, WKScriptMessageHandler, @unchecked Sendable {
-    weak var target: MacGooglePlayerViewModel?
-
-    init(target: MacGooglePlayerViewModel) {
-        self.target = target
-    }
-
-    func userContentController(
-        _ userContentController: WKUserContentController,
-        didReceive message: WKScriptMessage
-    ) {
-        guard let rawJSON = message.body as? String else { return }
-        MainActor.assumeIsolated { [weak target] in
-            target?.handleWebMessageJSON(rawJSON)
-        }
-    }
-}
-
-// MARK: - Google Chromium HTML5 Player Markup & Controls
-
-extension MacGooglePlayerViewModel {
-    fileprivate static let googlePlayerHTML: String = #"""
-<!DOCTYPE html>
-<html>
-<head>
-<meta charset="utf-8">
-<meta name="referrer" content="no-referrer">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<style>
-  * { box-sizing: border-box; user-select: none; -webkit-user-select: none; margin: 0; padding: 0; }
-  html, body {
-    width: 100%; height: 100%; overflow: hidden;
-    background: #000; color: #fff;
-    font-family: Roboto, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
-  }
-  #stage {
-    position: relative; width: 100%; height: 100%;
-    background: #000; display: flex; align-items: center; justify-content: center;
-  }
-  video {
-    width: 100%; height: 100%;
-    background: #000; object-fit: contain;
-    display: block;
-  }
-  /* Google Chromium HTML5 bottom gradient bar */
-  #controls {
-    position: absolute; left: 0; right: 0; bottom: 0;
-    padding: 36px 16px 13px 16px;
-    background: linear-gradient(to top, rgba(0,0,0,0.86) 0%, rgba(0,0,0,0.46) 56%, rgba(0,0,0,0) 100%);
-    transition: opacity 0.2s ease;
-    opacity: 1;
-    z-index: 20;
-  }
-  #stage.hide-ui #controls { opacity: 0; pointer-events: none; }
-  #stage.hide-ui { cursor: none; }
-
-  .top-row {
-    display: flex; align-items: center; justify-content: space-between;
-    margin-bottom: 10px;
-    min-height: 32px;
-  }
-  .left-group, .right-group {
-    display: flex; align-items: center; gap: 6px;
-  }
-  .icon-btn {
-    width: 34px; height: 34px;
-    border: none; border-radius: 50%;
-    background: transparent; color: #fff;
-    display: inline-flex; align-items: center; justify-content: center;
-    cursor: pointer;
-    transition: background 0.14s ease;
-  }
-  .icon-btn:hover { background: rgba(255,255,255,0.14); }
-  .icon-btn svg { width: 20px; height: 20px; fill: #fff; display: block; }
-
-  .time-label {
-    font-size: 13.5px;
-    font-weight: 400;
-    letter-spacing: 0.15px;
-    color: #fff;
-    margin-left: 4px;
-    font-variant-numeric: tabular-nums;
-    text-shadow: 0 1px 2px rgba(0,0,0,0.55);
-  }
-
-  /* Volume inline reveal */
-  .vol-wrap {
-    display: inline-flex; align-items: center;
-  }
-  .vol-slider-box {
-    width: 0; overflow: hidden;
-    transition: width 0.18s ease, margin-right 0.18s ease;
-    display: inline-flex; align-items: center;
-  }
-  .vol-wrap:hover .vol-slider-box {
-    width: 68px; margin-right: 4px;
-  }
-  #volSlider {
-    -webkit-appearance: none; appearance: none;
-    width: 64px; height: 4px; border-radius: 2px;
-    background: rgba(255,255,255,0.38); outline: none; cursor: pointer;
-  }
-  #volSlider::-webkit-slider-thumb {
-    -webkit-appearance: none; appearance: none;
-    width: 12px; height: 12px; border-radius: 50%;
-    background: #fff; cursor: pointer;
-  }
-
-  /* Google HTML5 bottom crisp white/gray seek bar */
-  #seekWrap {
-    position: relative;
-    width: 100%; height: 14px;
-    display: flex; align-items: center;
-    cursor: pointer;
-  }
-  .seek-track {
-    position: relative;
-    width: 100%; height: 4px;
-    border-radius: 999px;
-    background: rgba(255,255,255,0.30);
-    overflow: visible;
-    transition: height 0.12s ease;
-  }
-  #seekWrap:hover .seek-track { height: 6px; }
-  #seekBuffered {
-    position: absolute; left: 0; top: 0; bottom: 0;
-    width: 0%; border-radius: 999px;
-    background: rgba(255,255,255,0.48);
-    pointer-events: none;
-  }
-  #seekPlayed {
-    position: absolute; left: 0; top: 0; bottom: 0;
-    width: 0%; border-radius: 999px;
-    background: #ffffff;
-    pointer-events: none;
-  }
-  #seekThumb {
-    position: absolute; top: 50%; left: 0%;
-    width: 12px; height: 12px; border-radius: 50%;
-    background: #ffffff;
-    transform: translate(-50%, -50%) scale(0);
-    transition: transform 0.12s ease;
-    box-shadow: 0 1px 4px rgba(0,0,0,0.5);
-    pointer-events: none;
-  }
-  #seekWrap:hover #seekThumb, #seekWrap.dragging #seekThumb {
-    transform: translate(-50%, -50%) scale(1);
-  }
-  #seekHoverTip {
-    position: absolute; bottom: 18px; left: 0;
-    transform: translateX(-50%);
-    background: rgba(28,28,30,0.92);
-    color: #fff; font-size: 11.5px; font-weight: 500;
-    padding: 3px 7px; border-radius: 4px;
-    pointer-events: none; display: none;
-    font-variant-numeric: tabular-nums;
-  }
-
-  /* Google 3-dots popup menu */
-  #moreMenu {
-    position: absolute; right: 16px; bottom: 68px;
-    min-width: 228px;
-    max-height: calc(100% - 84px);
-    overflow-y: auto;
-    background: rgba(32, 33, 36, 0.97);
-    border: 1px solid rgba(255,255,255,0.12);
-    border-radius: 10px;
-    padding: 6px 0;
-    box-shadow: 0 8px 28px rgba(0,0,0,0.55);
-    display: none;
-    z-index: 40;
-    font-size: 13px;
-  }
-  #moreMenu.open { display: block; }
-  .menu-item {
-    padding: 9px 15px;
-    display: flex; align-items: center; justify-content: space-between;
-    gap: 14px; cursor: pointer; color: #f1f3f4;
-  }
-  .menu-item:hover { background: rgba(255,255,255,0.10); }
-  .menu-item .left { display: flex; align-items: center; gap: 10px; }
-  .menu-item svg { width: 17px; height: 17px; fill: #e8eaed; flex-shrink: 0; }
-  .menu-sub { color: #9aa0a6; font-size: 12px; }
-  .menu-header {
-    padding: 8px 14px; display: flex; align-items: center; gap: 8px;
-    border-bottom: 1px solid rgba(255,255,255,0.1);
-    cursor: pointer; font-weight: 600; color: #e8eaed;
-  }
-  .menu-divider { height: 1px; background: rgba(255,255,255,0.1); margin: 4px 0; }
-</style>
-</head>
-<body>
-<div id="stage">
-  <video id="vid" playsinline preload="auto"></video>
-  <audio id="aud" preload="auto" style="display:none"></audio>
-
-  <div id="moreMenu"></div>
-
-  <div id="controls">
-    <div class="top-row">
-      <div class="left-group">
-        <button class="icon-btn" id="playBtn" title="Play / Pause (Space)">
-          <svg id="playIcon" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
-        </button>
-        <span class="time-label" id="timeLabel">0:00 / 0:00</span>
-      </div>
-
-      <div class="right-group">
-        <div class="vol-wrap">
-          <div class="vol-slider-box">
-            <input id="volSlider" type="range" min="0" max="1" step="0.02" value="1">
-          </div>
-          <button class="icon-btn" id="muteBtn" title="Mute (M)">
-            <svg id="volIcon" viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/></svg>
-          </button>
-        </div>
-
-        <button class="icon-btn" id="fsBtn" title="Full screen (F)">
-          <svg viewBox="0 0 24 24"><path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/></svg>
-        </button>
-
-        <button class="icon-btn" id="moreBtn" title="More options">
-          <svg viewBox="0 0 24 24"><path d="M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z"/></svg>
-        </button>
-      </div>
-    </div>
-
-    <div id="seekWrap">
-      <div id="seekHoverTip">0:00</div>
-      <div class="seek-track" id="seekTrack">
-        <div id="seekBuffered"></div>
-        <div id="seekPlayed"></div>
-        <div id="seekThumb"></div>
-      </div>
-    </div>
-  </div>
-</div>
-
-<script>
-(function() {
-  const stage = document.getElementById('stage');
-  const vid = document.getElementById('vid');
-  const aud = document.getElementById('aud');
-  const playBtn = document.getElementById('playBtn');
-  const playIcon = document.getElementById('playIcon');
-  const timeLabel = document.getElementById('timeLabel');
-  const muteBtn = document.getElementById('muteBtn');
-  const volIcon = document.getElementById('volIcon');
-  const volSlider = document.getElementById('volSlider');
-  const fsBtn = document.getElementById('fsBtn');
-  const moreBtn = document.getElementById('moreBtn');
-  const moreMenu = document.getElementById('moreMenu');
-  const seekWrap = document.getElementById('seekWrap');
-  const seekPlayed = document.getElementById('seekPlayed');
-  const seekBuffered = document.getElementById('seekBuffered');
-  const seekThumb = document.getElementById('seekThumb');
-  const seekHoverTip = document.getElementById('seekHoverTip');
-
-  let hasSeparateAudio = false;
-  let activeSourceURL = '';
-  let activeLoadedHandler = null;
-  let currentSpeed = 1.0;
-  let qualities = [];
-  let selectedQualityId = '';
-  let menuPane = 'root';
-  let hideTimer = null;
-  let isScrubbing = false;
-
-  function post(msg) {
-    try {
-      window.webkit.messageHandlers.googlePlayer.postMessage(JSON.stringify(msg));
-    } catch (_) {}
-  }
-
-  function fmtTime(sec) {
-    if (!isFinite(sec) || sec < 0) sec = 0;
-    const total = Math.floor(sec);
-    const h = Math.floor(total / 3600);
-    const m = Math.floor((total % 3600) / 60);
-    const s = total % 60;
-    const padS = s < 10 ? '0' + s : '' + s;
-    if (h > 0) {
-      const padM = m < 10 ? '0' + m : '' + m;
-      return h + ':' + padM + ':' + padS;
-    }
-    return m + ':' + padS;
-  }
-
-  function showUI() {
-    stage.classList.remove('hide-ui');
-    clearTimeout(hideTimer);
-    if (!vid.paused && !moreMenu.classList.contains('open') && !isScrubbing) {
-      hideTimer = setTimeout(() => {
-        if (!vid.paused && !moreMenu.classList.contains('open')) {
-          stage.classList.add('hide-ui');
-        }
-      }, 2600);
-    }
-  }
-
-  function updateIcons() {
-    if (vid.paused) {
-      playIcon.innerHTML = '<path d="M8 5v14l11-7z"/>';
-    } else {
-      playIcon.innerHTML = '<path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/>';
-    }
-    const effectiveMuted = hasSeparateAudio ? aud.muted || aud.volume === 0 : vid.muted || vid.volume === 0;
-    if (effectiveMuted) {
-      volIcon.innerHTML = '<path d="M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51C20.63 14.91 21 13.5 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06c1.38-.31 2.63-.95 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z"/>';
-    } else {
-      volIcon.innerHTML = '<path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/>';
-    }
-  }
-
-  function safePlayMedia() {
-    const p = vid.play();
-    if (p && typeof p.catch === 'function') {
-      p.catch((err) => {
-        if (err && err.name === 'NotAllowedError') {
-          vid.muted = true;
-          updateIcons();
-          vid.play().catch(() => {});
-        }
-      });
-    }
-    if (hasSeparateAudio && aud.src) {
-      aud.play().catch(() => {});
-    }
-  }
-
-  function syncAudioDrift() {
-    if (!hasSeparateAudio || !aud.src) return;
-    const diff = Math.abs(vid.currentTime - aud.currentTime);
-    if (diff > 0.08) {
-      aud.currentTime = vid.currentTime;
-    }
-    if (!vid.paused && aud.paused) {
-      aud.play().catch(() => {});
-    } else if (vid.paused && !aud.paused) {
-      aud.pause();
-    }
-  }
-
-  function updateTimeline() {
-    const cur = vid.currentTime || 0;
-    const dur = vid.duration || 0;
-    timeLabel.textContent = fmtTime(cur) + ' / ' + fmtTime(dur);
-    if (dur > 0 && !isScrubbing) {
-      const pct = Math.min(100, Math.max(0, (cur / dur) * 100));
-      seekPlayed.style.width = pct + '%';
-      seekThumb.style.left = pct + '%';
-    }
-    if (dur > 0 && vid.buffered && vid.buffered.length > 0) {
-      const bEnd = vid.buffered.end(vid.buffered.length - 1);
-      seekBuffered.style.width = Math.min(100, (bEnd / dur) * 100) + '%';
-    }
-    syncAudioDrift();
-    post({
-      type: 'state',
-      playing: !vid.paused && !vid.ended,
-      buffering: vid.readyState < 3 && !vid.paused,
-      currentTime: cur,
-      duration: dur
-    });
-  }
-
-  function seekFromPointer(clientX, commit) {
-    const rect = seekWrap.getBoundingClientRect();
-    const frac = Math.min(1, Math.max(0, (clientX - rect.left) / Math.max(1, rect.width)));
-    const dur = vid.duration || 0;
-    const target = frac * dur;
-    seekPlayed.style.width = (frac * 100) + '%';
-    seekThumb.style.left = (frac * 100) + '%';
-    timeLabel.textContent = fmtTime(target) + ' / ' + fmtTime(dur);
-    if (commit && dur > 0) {
-      vid.currentTime = target;
-      if (hasSeparateAudio && aud.src) aud.currentTime = target;
-    }
-  }
-
-  seekWrap.addEventListener('mousemove', (e) => {
-    const rect = seekWrap.getBoundingClientRect();
-    const frac = Math.min(1, Math.max(0, (e.clientX - rect.left) / Math.max(1, rect.width)));
-    seekHoverTip.style.display = 'block';
-    seekHoverTip.style.left = (frac * 100) + '%';
-    seekHoverTip.textContent = fmtTime(frac * (vid.duration || 0));
-  });
-  seekWrap.addEventListener('mouseleave', () => {
-    seekHoverTip.style.display = 'none';
-  });
-  seekWrap.addEventListener('mousedown', (e) => {
-    e.stopPropagation();
-    isScrubbing = true;
-    seekWrap.classList.add('dragging');
-    seekFromPointer(e.clientX, true);
-    const onMove = (ev) => seekFromPointer(ev.clientX, false);
-    const onUp = (ev) => {
-      isScrubbing = false;
-      seekWrap.classList.remove('dragging');
-      seekFromPointer(ev.clientX, true);
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
-      showUI();
-    };
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
-  });
-
-  function togglePlay() {
-    if (vid.paused) {
-      safePlayMedia();
-    } else {
-      vid.pause();
-      if (hasSeparateAudio) aud.pause();
-    }
-    updateIcons();
-    showUI();
-  }
-
-  playBtn.addEventListener('click', (e) => { e.stopPropagation(); togglePlay(); });
-  stage.addEventListener('click', (e) => {
-    if (moreMenu.classList.contains('open')) {
-      moreMenu.classList.remove('open');
-      return;
-    }
-    if (e.target === vid || e.target === stage) {
-      togglePlay();
-    }
-  });
-  stage.addEventListener('dblclick', (e) => {
-    if (e.target === vid || e.target === stage) {
-      post({ type: 'toggleFullscreen' });
-    }
-  });
-  document.getElementById('controls').addEventListener('click', (e) => e.stopPropagation());
-  moreMenu.addEventListener('click', (e) => e.stopPropagation());
-
-  muteBtn.addEventListener('click', () => {
-    if (hasSeparateAudio) {
-      aud.muted = !aud.muted;
-    } else {
-      vid.muted = !vid.muted;
-    }
-    updateIcons();
-  });
-  volSlider.addEventListener('input', () => {
-    const v = parseFloat(volSlider.value);
-    if (hasSeparateAudio) {
-      aud.volume = v;
-      aud.muted = (v === 0);
-    } else {
-      vid.volume = v;
-      vid.muted = (v === 0);
-    }
-    updateIcons();
-  });
-
-  fsBtn.addEventListener('click', () => post({ type: 'toggleFullscreen' }));
-
-  function activeQualityBadge() {
-    const activeQ = qualities.find(q => q.id === selectedQualityId);
-    if (activeQ && !activeQ.label.startsWith('Auto')) {
-      return activeQ.label;
-    }
-    if (vid.videoHeight >= 720) {
-      return vid.videoHeight + 'p HD';
-    }
-    if (vid.videoHeight > 0) {
-      return vid.videoHeight + 'p';
-    }
-    return activeQ ? activeQ.label : 'Auto HD';
-  }
-
-  function renderMenu() {
-    if (menuPane === 'speed') {
-      const speeds = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
-      let html = '<div class="menu-header" id="menuBack">← Playback speed</div>';
-      for (const sp of speeds) {
-        const label = sp === 1 ? 'Normal' : sp + 'x';
-        const mark = Math.abs(currentSpeed - sp) < 0.01 ? '✓' : '';
-        html += `<div class="menu-item" data-speed="${sp}"><span>${label}</span><span>${mark}</span></div>`;
-      }
-      moreMenu.innerHTML = html;
-      document.getElementById('menuBack').onclick = () => { menuPane = 'root'; renderMenu(); };
-      moreMenu.querySelectorAll('[data-speed]').forEach(el => {
-        el.onclick = () => {
-          const s = parseFloat(el.getAttribute('data-speed'));
-          window.__stGoogle.setSpeed(s);
-          post({ type: 'speedChanged', speed: s });
-          moreMenu.classList.remove('open');
-        };
-      });
-      return;
-    }
-
-    if (menuPane === 'quality') {
-      let html = '<div class="menu-header" id="menuBack">← Quality</div>';
-      for (const q of qualities) {
-        const mark = q.id === selectedQualityId ? '✓' : '';
-        html += `<div class="menu-item" data-qid="${q.id}"><span>${q.label}</span><span>${mark}</span></div>`;
-      }
-      moreMenu.innerHTML = html;
-      document.getElementById('menuBack').onclick = () => { menuPane = 'root'; renderMenu(); };
-      moreMenu.querySelectorAll('[data-qid]').forEach(el => {
-        el.onclick = () => {
-          const qid = el.getAttribute('data-qid');
-          moreMenu.classList.remove('open');
-          post({ type: 'selectQuality', id: qid });
-        };
-      });
-      return;
-    }
-
-    const speedLabel = currentSpeed === 1 ? 'Normal' : currentSpeed + 'x';
-    moreMenu.innerHTML = `
-      <div class="menu-item" id="mDownload">
-        <span class="left">
-          <svg viewBox="0 0 24 24"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>
-          <span>Download</span>
-        </span>
-      </div>
-      <div class="menu-item" id="mSpeed">
-        <span class="left">
-          <svg viewBox="0 0 24 24"><path d="M10 8v8l6-4-6-4zm10.38.57l-1.73 1A8 8 0 1 1 13 4.07V2.05c5.05.5 9 4.76 9 9.95 0 2.21-.72 4.26-1.93 5.91l-1.45-1.45A7.94 7.94 0 0 0 20 12c0-1.22-.28-2.38-.77-3.43z"/></svg>
-          <span>Playback speed</span>
-        </span>
-        <span class="menu-sub">${speedLabel} ›</span>
-      </div>
-      <div class="menu-item" id="mQuality">
-        <span class="left">
-          <svg viewBox="0 0 24 24"><path d="M19 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2zm-8 11H9.5v-2h-2v2H6V9h1.5v2.5h2V9H11v6zm7-1c0 .55-.45 1-1 1h-4V9h4c.55 0 1 .45 1 1v4zm-3.5-.5h2v-3h-2v3z"/></svg>
-          <span>Quality</span>
-        </span>
-        <span class="menu-sub">${activeQualityBadge()} ›</span>
-      </div>
-      <div class="menu-item" id="mPiP">
-        <span class="left">
-          <svg viewBox="0 0 24 24"><path d="M19 11h-8v6h8v-6zm4 8V4.98C23 3.88 22.1 3 21 3H3c-1.1 0-2 .88-2 1.98V19c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2zm-2 .02H3V4.97h18v14.05z"/></svg>
-          <span>Picture in picture</span>
-        </span>
-      </div>
-      <div class="menu-divider"></div>
-      <div class="menu-item" id="mChrome">
-        <span class="left">
-          <svg viewBox="0 0 24 24"><path d="M19 19H5V5h7V3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14c1.1 0 2-.9 2-2v-7h-2v7zM14 3v2h3.59l-9.83 9.83 1.41 1.41L19 6.41V10h2V3h-7z"/></svg>
-          <span>Open in Google Chrome</span>
-        </span>
-      </div>
-    `;
-    document.getElementById('mDownload').onclick = () => { moreMenu.classList.remove('open'); post({ type: 'download' }); };
-    document.getElementById('mSpeed').onclick = () => { menuPane = 'speed'; renderMenu(); };
-    document.getElementById('mQuality').onclick = () => { menuPane = 'quality'; renderMenu(); };
-    document.getElementById('mPiP').onclick = () => { moreMenu.classList.remove('open'); post({ type: 'togglePiP' }); };
-    document.getElementById('mChrome').onclick = () => { moreMenu.classList.remove('open'); post({ type: 'openChrome' }); };
-  }
-
-  moreBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    menuPane = 'root';
-    renderMenu();
-    moreMenu.classList.toggle('open');
-    showUI();
-  });
-
-  stage.addEventListener('mousemove', showUI);
-  window.addEventListener('keydown', (e) => {
-    if (e.metaKey || e.ctrlKey || e.altKey) return;
-    if (e.code === 'Space' || e.key === 'k' || e.key === 'K') {
-      e.preventDefault(); togglePlay();
-    } else if (e.key === 'ArrowLeft' || e.key === 'j' || e.key === 'J') {
-      e.preventDefault(); window.__stGoogle.seek(Math.max(0, vid.currentTime - (e.key === 'ArrowLeft' ? 5 : 10)));
-    } else if (e.key === 'ArrowRight' || e.key === 'l' || e.key === 'L') {
-      e.preventDefault(); window.__stGoogle.seek(vid.currentTime + (e.key === 'ArrowRight' ? 5 : 10));
-    } else if (e.key === 'f' || e.key === 'F') {
-      e.preventDefault(); post({ type: 'toggleFullscreen' });
-    } else if (e.key === 'm' || e.key === 'M') {
-      e.preventDefault(); muteBtn.click();
-    }
-  });
-
-  vid.addEventListener('loadedmetadata', () => {
-    post({ type: 'ready', duration: vid.duration || 0 });
-    updateTimeline();
-  });
-  vid.addEventListener('play', () => {
-    if (hasSeparateAudio && aud.src) aud.play().catch(() => {});
-    updateIcons(); showUI(); updateTimeline();
-  });
-  vid.addEventListener('pause', () => {
-    if (hasSeparateAudio) aud.pause();
-    updateIcons(); showUI(); updateTimeline();
-  });
-  vid.addEventListener('seeking', () => {
-    if (hasSeparateAudio && aud.src) aud.currentTime = vid.currentTime;
-  });
-  vid.addEventListener('timeupdate', updateTimeline);
-  vid.addEventListener('progress', updateTimeline);
-  vid.addEventListener('waiting', updateTimeline);
-  vid.addEventListener('playing', () => { post({ type: 'ready', duration: vid.duration || 0 }); updateTimeline(); });
-  vid.addEventListener('ended', () => {
-    if (hasSeparateAudio) aud.pause();
-    updateIcons(); showUI();
-    post({ type: 'ended' });
-  });
-  vid.addEventListener('error', () => {
-    if (!activeSourceURL) return;
-    const code = vid.error ? vid.error.code : 0;
-    const msg = vid.error ? (vid.error.message || '') : '';
-    post({ type: 'fatalError', code: code, message: msg, src: activeSourceURL });
-  });
-
-  window.__stGoogle = {
-    loadSource(cfg) {
-      if (activeLoadedHandler) {
-        vid.removeEventListener('loadedmetadata', activeLoadedHandler);
-        activeLoadedHandler = null;
-      }
-      qualities = cfg.qualities || [];
-      selectedQualityId = cfg.selectedId || '';
-      currentSpeed = cfg.speed || 1.0;
-      vid.loop = !!cfg.loop;
-      vid.style.objectFit = cfg.objectFit || 'contain';
-
-      const prevVol = parseFloat(volSlider.value || '1');
-      hasSeparateAudio = !!(cfg.audioURL && cfg.audioURL.length > 0);
-
-      aud.pause();
-      if (hasSeparateAudio) {
-        vid.muted = true;
-        aud.src = cfg.audioURL;
-        aud.volume = prevVol;
-        aud.muted = (prevVol === 0);
-        aud.playbackRate = currentSpeed;
-      } else {
-        aud.removeAttribute('src');
-        aud.load();
-        vid.muted = (prevVol === 0);
-        vid.volume = prevVol;
-      }
-
-      activeSourceURL = cfg.videoURL || '';
-      vid.src = activeSourceURL;
-      vid.playbackRate = currentSpeed;
-
-      const seekTarget = cfg.startTime || 0;
-      activeLoadedHandler = () => {
-        if (activeLoadedHandler) {
-          vid.removeEventListener('loadedmetadata', activeLoadedHandler);
-          activeLoadedHandler = null;
-        }
-        if (seekTarget > 0.4) {
-          vid.currentTime = seekTarget;
-          if (hasSeparateAudio) aud.currentTime = seekTarget;
-        }
-        vid.playbackRate = currentSpeed;
-        if (hasSeparateAudio) aud.playbackRate = currentSpeed;
-        safePlayMedia();
-        updateIcons();
-        showUI();
-      };
-      vid.addEventListener('loadedmetadata', activeLoadedHandler);
-      vid.load();
-    },
-    play() { safePlayMedia(); },
-    pause() { vid.pause(); if (hasSeparateAudio) aud.pause(); },
-    togglePlay() { togglePlay(); },
-    seek(t) {
-      vid.currentTime = t;
-      if (hasSeparateAudio && aud.src) aud.currentTime = t;
-      updateTimeline();
-    },
-    setSpeed(s) {
-      currentSpeed = s;
-      vid.playbackRate = s;
-      if (hasSeparateAudio) aud.playbackRate = s;
-    },
-    setLoop(on) { vid.loop = !!on; },
-    setObjectFit(fit) { vid.style.objectFit = fit; },
-    destroy() {
-      activeSourceURL = '';
-      if (activeLoadedHandler) {
-        vid.removeEventListener('loadedmetadata', activeLoadedHandler);
-        activeLoadedHandler = null;
-      }
-      vid.pause(); aud.pause();
-      vid.removeAttribute('src'); aud.removeAttribute('src');
-      vid.load(); aud.load();
-    }
-  };
-})();
-</script>
-</body>
-</html>
-"""#
 }
 #endif

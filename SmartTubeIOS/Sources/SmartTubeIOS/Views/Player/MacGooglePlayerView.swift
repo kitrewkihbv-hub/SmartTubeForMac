@@ -1,0 +1,711 @@
+#if os(macOS)
+import AppKit
+import AVFoundation
+import SmartTubeIOSCore
+import SwiftUI
+
+// MARK: - MacGooglePlayerView
+
+/// Native hardware-accelerated macOS Google Chrome HTML5 player view.
+///
+/// Renders `AVPlayer` via `PlayerNSLayerView` (Metal / IOSurface hardware decoding) with
+/// a pixel-accurate Google Chromium `<video>` control bar (`▶ 0:00 / 12:34`, inline volume
+/// slider, fullscreen, `⋮` white floating menu with Download / Playback speed / Quality /
+/// Picture in picture / Open in Google Chrome, and edge-to-edge white timeline scrubber).
+struct MacGooglePlayerView: View {
+    @Bindable var vm: MacGooglePlayerViewModel
+    var videoGravity: AVLayerVideoGravity = .resizeAspect
+    var isFullscreen: Bool = false
+    var onLayerReady: ((AVPlayerLayer) -> Void)? = nil
+
+    private enum PopupPage {
+        case none
+        case main
+        case speed
+        case quality
+    }
+
+    @State private var showControls: Bool = true
+    @State private var popupPage: PopupPage = .none
+    @State private var isHoveringVolume: Bool = false
+    @State private var isHoveringScrubber: Bool = false
+    @State private var isDraggingScrubber: Bool = false
+    @State private var dragScrubSeconds: Double = 0
+    @State private var hideControlsTask: Task<Void, Never>?
+    @State private var keyMonitor: Any?
+
+    private static let speedChoices: [(Double, String)] = [
+        (0.25, "0.25x"),
+        (0.5, "0.5x"),
+        (0.75, "0.75x"),
+        (1.0, "Normal"),
+        (1.25, "1.25x"),
+        (1.5, "1.5x"),
+        (1.75, "1.75x"),
+        (2.0, "2x"),
+    ]
+
+    private var controlsVisible: Bool {
+        showControls || !vm.isPlaying || vm.isLoading || isDraggingScrubber || popupPage != .none
+    }
+
+    private var displayedTime: Double {
+        isDraggingScrubber ? dragScrubSeconds : vm.currentTime
+    }
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            Color.black
+
+            // 1. Hardware AVPlayerLayer Video Surface
+            PlayerNSLayerView(
+                player: vm.player,
+                videoGravity: videoGravity,
+                onLayerReady: onLayerReady
+            )
+
+            // 2. Stage Click / Double-Click Hit Surface
+            Color.clear
+                .contentShape(Rectangle())
+                .gesture(
+                    TapGesture(count: 2).onEnded {
+                        popupPage = .none
+                        vm.onToggleFullscreen?()
+                        bumpControlsVisibility()
+                    }
+                )
+                .simultaneousGesture(
+                    TapGesture(count: 1).onEnded {
+                        if popupPage != .none {
+                            withAnimation(.easeOut(duration: 0.12)) {
+                                popupPage = .none
+                            }
+                        } else {
+                            vm.togglePlayPause()
+                        }
+                        bumpControlsVisibility()
+                    }
+                )
+
+            // 3. Loading Spinner / Transient Status Message
+            if vm.isLoading {
+                ProgressView()
+                    .controlSize(.large)
+                    .tint(.white)
+                    .padding(18)
+                    .background(.black.opacity(0.45), in: Circle())
+                    .allowsHitTesting(false)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let err = vm.errorMessage {
+                Text(err)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 10))
+                    .allowsHitTesting(false)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+
+            // 4. Floating Google Chrome White `⋮` Popup Card
+            if popupPage != .none {
+                HStack {
+                    Spacer()
+                    googleOverflowMenuCard
+                        .padding(.trailing, 16)
+                        .padding(.bottom, 68)
+                }
+                .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .bottomTrailing)))
+                .zIndex(30)
+            }
+
+            // 5. Google Chromium Bottom Gradient Control Bar
+            googleBottomControlBar
+                .opacity(controlsVisible ? 1 : 0)
+                .allowsHitTesting(controlsVisible)
+                .animation(.easeInOut(duration: 0.18), value: controlsVisible)
+                .zIndex(20)
+        }
+        .onContinuousHover { phase in
+            switch phase {
+            case .active:
+                bumpControlsVisibility()
+            case .ended:
+                if vm.isPlaying && popupPage == .none && !isDraggingScrubber {
+                    scheduleAutoHide(after: 0.9)
+                }
+            }
+        }
+        .onChange(of: vm.isPlaying) { _, playing in
+            if playing {
+                scheduleAutoHide(after: 2.5)
+            } else {
+                hideControlsTask?.cancel()
+                showControls = true
+            }
+        }
+        .onAppear {
+            scheduleAutoHide(after: 2.8)
+            installKeyboardShortcuts()
+        }
+        .onDisappear {
+            hideControlsTask?.cancel()
+            removeKeyboardShortcuts()
+        }
+    }
+
+    // MARK: - Bottom Control Bar (Google Chromium Layout)
+
+    private var googleBottomControlBar: some View {
+        VStack(spacing: 8) {
+            // Top controls row: Play + Timestamp on left | Volume + Fullscreen + ⋮ on right
+            HStack(spacing: 6) {
+                HStack(spacing: 6) {
+                    GoogleCircleIconButton(
+                        systemName: vm.isPlaying ? "pause.fill" : "play.fill",
+                        helpText: vm.isPlaying ? "Pause (k)" : "Play (k)"
+                    ) {
+                        popupPage = .none
+                        vm.togglePlayPause()
+                        bumpControlsVisibility()
+                    }
+
+                    Text("\(Self.formatTimestamp(displayedTime)) / \(Self.formatTimestamp(vm.duration))")
+                        .font(.system(size: 13.5, weight: .regular))
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+                        .shadow(color: .black.opacity(0.55), radius: 2, y: 1)
+                        .padding(.leading, 2)
+                }
+
+                Spacer(minLength: 12)
+
+                HStack(spacing: 4) {
+                    volumeControlGroup
+
+                    GoogleCircleIconButton(
+                        systemName: isFullscreen
+                            ? "arrow.down.right.and.arrow.up.left"
+                            : "arrow.up.left.and.arrow.down.right",
+                        helpText: isFullscreen ? "Exit full screen (f)" : "Full screen (f)"
+                    ) {
+                        popupPage = .none
+                        vm.onToggleFullscreen?()
+                        bumpControlsVisibility()
+                    }
+
+                    GoogleCircleIconButton(
+                        systemName: "ellipsis",
+                        rotate90: true,
+                        helpText: "More options"
+                    ) {
+                        withAnimation(.easeOut(duration: 0.14)) {
+                            popupPage = (popupPage == .none) ? .main : .none
+                        }
+                        bumpControlsVisibility()
+                    }
+                }
+            }
+
+            // Bottom timeline scrubber row (Google Chromium edge-to-edge white progress bar)
+            googleTimelineScrubber
+        }
+        .padding(.top, 34)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 12)
+        .background(
+            LinearGradient(
+                stops: [
+                    .init(color: .clear, location: 0.0),
+                    .init(color: .black.opacity(0.48), location: 0.48),
+                    .init(color: .black.opacity(0.86), location: 1.0),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .allowsHitTesting(false)
+        )
+    }
+
+    // MARK: - Inline Expanding Volume Control
+
+    private var volumeControlGroup: some View {
+        HStack(spacing: isHoveringVolume ? 6 : 0) {
+            if isHoveringVolume {
+                Slider(
+                    value: Binding(
+                        get: { Double(vm.isMuted ? 0 : vm.volume) },
+                        set: { newVal in
+                            vm.volume = Float(newVal)
+                            if newVal > 0 && vm.isMuted {
+                                vm.isMuted = false
+                            }
+                            bumpControlsVisibility()
+                        }
+                    ),
+                    in: 0...1
+                )
+                .tint(.white)
+                .frame(width: 72)
+                .transition(.opacity.combined(with: .move(edge: .trailing)))
+            }
+
+            GoogleCircleIconButton(
+                systemName: volumeIconName,
+                helpText: vm.isMuted ? "Unmute (m)" : "Mute (m)"
+            ) {
+                vm.isMuted.toggle()
+                bumpControlsVisibility()
+            }
+        }
+        .onHover { hovering in
+            withAnimation(.easeInOut(duration: 0.16)) {
+                isHoveringVolume = hovering
+            }
+        }
+    }
+
+    private var volumeIconName: String {
+        if vm.isMuted || vm.volume <= 0.01 {
+            return "speaker.slash.fill"
+        } else if vm.volume < 0.5 {
+            return "speaker.wave.1.fill"
+        } else {
+            return "speaker.wave.2.fill"
+        }
+    }
+
+    // MARK: - Timeline Scrubber
+
+    private var googleTimelineScrubber: some View {
+        GeometryReader { geo in
+            let totalWidth = max(1, geo.size.width)
+            let dur = max(vm.duration, 0.001)
+            let playedFraction = vm.duration > 0 ? min(max(displayedTime / dur, 0), 1) : 0
+            let bufferedFraction = vm.duration > 0 ? min(max(vm.bufferedTime / dur, 0), 1) : 0
+            let barHeight: CGFloat = (isHoveringScrubber || isDraggingScrubber) ? 6 : 4
+
+            ZStack(alignment: .leading) {
+                // Unplayed track
+                Capsule(style: .continuous)
+                    .fill(.white.opacity(0.28))
+                    .frame(height: barHeight)
+
+                // Buffered track
+                Capsule(style: .continuous)
+                    .fill(.white.opacity(0.50))
+                    .frame(width: totalWidth * bufferedFraction, height: barHeight)
+
+                // SponsorBlock markers
+                if vm.duration > 0 {
+                    ForEach(vm.sponsorSegments, id: \.id) { seg in
+                        let startFrac = min(max(seg.start / dur, 0), 1)
+                        let endFrac = min(max(seg.end / dur, startFrac), 1)
+                        let segWidth = max(2, totalWidth * (endFrac - startFrac))
+                        Rectangle()
+                            .fill(Color.green.opacity(0.85))
+                            .frame(width: segWidth, height: barHeight)
+                            .offset(x: totalWidth * startFrac)
+                    }
+                }
+
+                // Played white bar
+                Capsule(style: .continuous)
+                    .fill(Color.white)
+                    .frame(width: totalWidth * playedFraction, height: barHeight)
+
+                // Scrubber thumb
+                if isHoveringScrubber || isDraggingScrubber {
+                    Circle()
+                        .fill(Color.white)
+                        .frame(width: 13, height: 13)
+                        .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
+                        .offset(x: min(max(0, totalWidth * playedFraction - 6.5), max(0, totalWidth - 13)))
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .onHover { hovering in
+                withAnimation(.easeInOut(duration: 0.12)) {
+                    isHoveringScrubber = hovering
+                }
+            }
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        guard vm.duration > 0 else { return }
+                        let frac = min(max(value.location.x / totalWidth, 0), 1)
+                        isDraggingScrubber = true
+                        dragScrubSeconds = frac * vm.duration
+                        bumpControlsVisibility()
+                    }
+                    .onEnded { value in
+                        guard vm.duration > 0 else {
+                            isDraggingScrubber = false
+                            return
+                        }
+                        let frac = min(max(value.location.x / totalWidth, 0), 1)
+                        let target = frac * vm.duration
+                        isDraggingScrubber = false
+                        vm.seek(to: target)
+                        bumpControlsVisibility()
+                    }
+            )
+        }
+        .frame(height: 16)
+    }
+
+    // MARK: - Google Chrome White Floating `⋮` Overflow Menu
+
+    private var googleOverflowMenuCard: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            switch popupPage {
+            case .none:
+                EmptyView()
+
+            case .main:
+                if !vm.video.isOfflineLocal {
+                    GoogleMenuRowButton(
+                        icon: "arrow.down.to.line",
+                        title: "Download",
+                        trailingText: nil,
+                        showChevron: false
+                    ) {
+                        popupPage = .none
+                        vm.onRequestDownload?()
+                    }
+                }
+
+                GoogleMenuRowButton(
+                    icon: "gauge.with.needle",
+                    title: "Playback speed",
+                    trailingText: speedDisplayLabel(vm.playbackSpeed),
+                    showChevron: true
+                ) {
+                    popupPage = .speed
+                }
+
+                if !vm.qualityOptions.isEmpty {
+                    GoogleMenuRowButton(
+                        icon: "slider.horizontal.3",
+                        title: "Quality",
+                        trailingText: vm.selectedQuality?.label ?? "Auto",
+                        showChevron: true
+                    ) {
+                        popupPage = .quality
+                    }
+                }
+
+                GoogleMenuRowButton(
+                    icon: "pip.enter",
+                    title: "Picture in picture",
+                    trailingText: nil,
+                    showChevron: false
+                ) {
+                    popupPage = .none
+                    vm.onTogglePiP?()
+                }
+
+                let browserTitle = MacGooglePlayerViewModel.installedGoogleChromeAppURL() != nil
+                    ? "Open in Google Chrome"
+                    : "Open in Browser"
+                GoogleMenuRowButton(
+                    icon: "globe",
+                    title: browserTitle,
+                    trailingText: nil,
+                    showChevron: false
+                ) {
+                    popupPage = .none
+                    if let onOpenInChrome = vm.onOpenInChrome {
+                        onOpenInChrome()
+                    } else {
+                        _ = vm.openCurrentStreamInGoogleChrome()
+                    }
+                }
+
+            case .speed:
+                GoogleMenuBackHeader(title: "Playback speed") {
+                    popupPage = .main
+                }
+                Divider().background(Color.black.opacity(0.08))
+                ForEach(Self.speedChoices, id: \.0) { speed, label in
+                    GoogleMenuCheckRow(
+                        title: label,
+                        isSelected: abs(vm.playbackSpeed - speed) < 0.02
+                    ) {
+                        vm.setPlaybackSpeed(speed)
+                        popupPage = .none
+                    }
+                }
+
+            case .quality:
+                GoogleMenuBackHeader(title: "Quality") {
+                    popupPage = .main
+                }
+                Divider().background(Color.black.opacity(0.08))
+                ForEach(vm.qualityOptions) { opt in
+                    GoogleMenuCheckRow(
+                        title: opt.label,
+                        isSelected: vm.selectedQuality?.id == opt.id
+                    ) {
+                        vm.selectQuality(opt)
+                        popupPage = .none
+                    }
+                }
+            }
+        }
+        .padding(.vertical, 6)
+        .frame(width: 248)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.white)
+                .shadow(color: .black.opacity(0.42), radius: 18, y: 6)
+        )
+    }
+
+    // MARK: - Helpers
+
+    private func bumpControlsVisibility() {
+        showControls = true
+        scheduleAutoHide(after: 2.6)
+    }
+
+    private func scheduleAutoHide(after seconds: Double) {
+        hideControlsTask?.cancel()
+        guard vm.isPlaying, popupPage == .none, !isDraggingScrubber else { return }
+        hideControlsTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            if vm.isPlaying && popupPage == .none && !isDraggingScrubber && !isHoveringVolume {
+                showControls = false
+            }
+        }
+    }
+
+    private func speedDisplayLabel(_ speed: Double) -> String {
+        if abs(speed - 1.0) < 0.02 { return "Normal" }
+        return String(format: "%gx", speed)
+    }
+
+    private static func formatTimestamp(_ rawSeconds: Double) -> String {
+        guard rawSeconds.isFinite && rawSeconds > 0 else { return "0:00" }
+        let total = Int(rawSeconds.rounded(.down))
+        let h = total / 3600
+        let m = (total % 3600) / 60
+        let s = total % 60
+        if h > 0 {
+            return String(format: "%d:%02d:%02d", h, m, s)
+        }
+        return String(format: "%d:%02d", m, s)
+    }
+
+    private func installKeyboardShortcuts() {
+        guard keyMonitor == nil else { return }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            // Ignore shortcuts when typing inside any text field / search bar / comment field
+            if let responder = NSApp.keyWindow?.firstResponder,
+                responder is NSTextView || responder is NSTextField
+            {
+                return event
+            }
+            // Ignore cmd/ctrl/opt modified shortcuts
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            if flags.contains(.command) || flags.contains(.control) || flags.contains(.option) {
+                return event
+            }
+
+            switch event.keyCode {
+            case 49: // Space
+                vm.togglePlayPause()
+                bumpControlsVisibility()
+                return nil
+            case 123: // Left arrow
+                vm.seekRelative(-5)
+                bumpControlsVisibility()
+                return nil
+            case 124: // Right arrow
+                vm.seekRelative(5)
+                bumpControlsVisibility()
+                return nil
+            default:
+                break
+            }
+
+            guard let chars = event.charactersIgnoringModifiers?.lowercased() else {
+                return event
+            }
+            switch chars {
+            case "k":
+                vm.togglePlayPause()
+                bumpControlsVisibility()
+                return nil
+            case "j":
+                vm.seekRelative(-10)
+                bumpControlsVisibility()
+                return nil
+            case "l":
+                vm.seekRelative(10)
+                bumpControlsVisibility()
+                return nil
+            case "m":
+                vm.isMuted.toggle()
+                bumpControlsVisibility()
+                return nil
+            case "f":
+                vm.onToggleFullscreen?()
+                bumpControlsVisibility()
+                return nil
+            default:
+                return event
+            }
+        }
+    }
+
+    private func removeKeyboardShortcuts() {
+        if let monitor = keyMonitor {
+            NSEvent.removeMonitor(monitor)
+            keyMonitor = nil
+        }
+    }
+}
+
+// MARK: - Subviews & Styling Helpers
+
+private extension Video {
+    var isOfflineLocal: Bool {
+        localFileURL != nil
+    }
+}
+
+private struct GoogleCircleIconButton: View {
+    let systemName: String
+    var rotate90: Bool = false
+    let helpText: String
+    let action: () -> Void
+
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 14.5, weight: .semibold))
+                .rotationEffect(rotate90 ? .degrees(90) : .zero)
+                .foregroundStyle(.white)
+                .frame(width: 34, height: 34)
+                .background(
+                    Circle()
+                        .fill(hovering ? Color.white.opacity(0.16) : Color.clear)
+                )
+        }
+        .buttonStyle(.plain)
+        .help(helpText)
+        .onHover { hovering = $0 }
+    }
+}
+
+private struct GoogleMenuRowButton: View {
+    let icon: String
+    let title: String
+    let trailingText: String?
+    let showChevron: Bool
+    let action: () -> Void
+
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: icon)
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(Color(red: 0.13, green: 0.13, blue: 0.14))
+                    .frame(width: 18)
+
+                Text(title)
+                    .font(.system(size: 13.5, weight: .regular))
+                    .foregroundStyle(Color(red: 0.13, green: 0.13, blue: 0.14))
+
+                Spacer(minLength: 6)
+
+                if let trailingText {
+                    Text(trailingText)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(Color(red: 0.37, green: 0.39, blue: 0.41))
+                        .lineLimit(1)
+                }
+
+                if showChevron {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Color(red: 0.37, green: 0.39, blue: 0.41))
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(hovering ? Color.black.opacity(0.06) : Color.clear)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+    }
+}
+
+private struct GoogleMenuBackHeader: View {
+    let title: String
+    let onBack: () -> Void
+
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: onBack) {
+            HStack(spacing: 10) {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Color(red: 0.13, green: 0.13, blue: 0.14))
+                Text(title)
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(Color(red: 0.13, green: 0.13, blue: 0.14))
+                Spacer()
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .background(hovering ? Color.black.opacity(0.06) : Color.clear)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+    }
+}
+
+private struct GoogleMenuCheckRow: View {
+    let title: String
+    let isSelected: Bool
+    let action: () -> Void
+
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(Color(red: 0.13, green: 0.13, blue: 0.14))
+                    .opacity(isSelected ? 1 : 0)
+                    .frame(width: 16)
+
+                Text(title)
+                    .font(.system(size: 13.5, weight: isSelected ? .medium : .regular))
+                    .foregroundStyle(Color(red: 0.13, green: 0.13, blue: 0.14))
+
+                Spacer()
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(hovering ? Color.black.opacity(0.06) : Color.clear)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+    }
+}
+#endif

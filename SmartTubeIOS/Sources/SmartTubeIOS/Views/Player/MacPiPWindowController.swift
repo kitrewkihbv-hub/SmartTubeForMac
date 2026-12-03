@@ -293,9 +293,9 @@ private struct MacPiPContentView: View {
                         }
                     )
                 } else if let googleVM = coordinator.googleVM {
-                    YouTubeWebPlayerView(
-                        webView: googleVM.webView,
-                        reattachToken: coordinator.webViewReattachToken
+                    PlayerNSLayerView(
+                        player: googleVM.player,
+                        videoGravity: coordinator.videoGravityForCurrentSettings
                     )
                 } else if let avVM = coordinator.avVM {
                     PlayerNSLayerView(

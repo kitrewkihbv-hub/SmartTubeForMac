@@ -747,26 +747,17 @@ public final class MacPlayerCoordinator {
         if isActivelyPlaying { togglePlayPause() }
         if let api = lastAPI {
             let vid = video.id
-            let vTitle = displayTitle
+            let resumeSec = max(0, Int(currentPlaybackTime.rounded()))
             Task { @MainActor in
-                if let vrInfo = try? await api.fetchPlayerInfoAndroidVR(videoId: vid),
-                    let hdVid = vrInfo.formats
-                        .filter({ $0.mimeType.hasPrefix("video/mp4") && !$0.mimeType.contains(", ") && $0.mimeType.contains("avc1") && $0.height >= 720 && $0.height <= 1080 && $0.url != nil })
-                        .sorted(by: { $0.height > $1.height }).first?.url,
-                    let hdAud = vrInfo.formats
-                        .filter({ $0.mimeType.hasPrefix("audio/mp4") && $0.url != nil })
-                        .sorted(by: { ($0.bitrate ?? 0) > ($1.bitrate ?? 0) }).first?.url,
-                    let pVid = MacLocalStreamServer.shared.registerRemoteStream(url: hdVid, userAgent: InnerTubeClients.AndroidVR.userAgent, mimeType: "video/mp4"),
-                    let pAud = MacLocalStreamServer.shared.registerRemoteStream(url: hdAud, userAgent: InnerTubeClients.AndroidVR.userAgent, mimeType: "audio/mp4"),
-                    let hdPage = MacLocalStreamServer.shared.registerBrowserHDPlayerPage(title: vTitle, videoURL: pVid, audioURL: pAud)
-                {
-                    _ = MacGooglePlayerViewModel.openURLPreferringGoogleChrome(hdPage)
-                } else if let info = try? await api.fetchPlayerInfoForDownload(videoId: vid),
-                    let directURL = info.bestMuxedDownloadURL
-                {
+                if let directURL = await MacGooglePlayerViewModel.resolveDirectBrowserMP4URL(videoId: vid, api: api) {
                     _ = MacGooglePlayerViewModel.openURLPreferringGoogleChrome(directURL)
-                } else if let watchURL = URL(string: "https://www.youtube.com/watch?v=\(vid)") {
-                    _ = MacGooglePlayerViewModel.openURLPreferringGoogleChrome(watchURL)
+                } else {
+                    let watchStr = resumeSec > 2
+                        ? "https://www.youtube.com/watch?v=\(vid)&t=\(resumeSec)s"
+                        : "https://www.youtube.com/watch?v=\(vid)"
+                    if let watchURL = URL(string: watchStr) {
+                        _ = MacGooglePlayerViewModel.openURLPreferringGoogleChrome(watchURL)
+                    }
                 }
             }
             return true

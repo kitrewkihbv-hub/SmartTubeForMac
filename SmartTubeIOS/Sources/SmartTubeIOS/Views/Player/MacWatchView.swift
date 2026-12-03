@@ -336,17 +336,15 @@ struct MacWatchView: View {
                     }
                 }
             } else if let googleVM = coordinator.googleVM {
-                YouTubeWebPlayerView(
-                    webView: googleVM.webView,
-                    reattachToken: coordinator.webViewReattachToken
+                MacGooglePlayerView(
+                    vm: googleVM,
+                    videoGravity: store.settings.videoGravityMode.avGravity,
+                    isFullscreen: coordinator.isFullWindowCinema,
+                    onLayerReady: { layer in
+                        coordinator.attachAVPlayerLayer(layer)
+                    }
                 )
                 .id("google-\(googleVM.videoId)")
-                if googleVM.isLoading {
-                    ProgressView()
-                        .controlSize(.large)
-                        .tint(.white)
-                        .allowsHitTesting(false)
-                }
                 if let seg = googleVM.currentToastSegment {
                     sponsorToastButton(
                         title: "Skip \(seg.category.displayName)",

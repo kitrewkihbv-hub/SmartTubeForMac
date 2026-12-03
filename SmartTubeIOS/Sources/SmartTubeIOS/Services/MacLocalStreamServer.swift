@@ -468,41 +468,103 @@ final class MacLocalStreamServer: @unchecked Sendable {
         }
 
         do {
-            let (bytes, response) = try await upstreamSession.bytes(for: req)
-            guard let http = response as? HTTPURLResponse else {
-                sendSimpleErrorStatic(status: "502 Bad Gateway", on: connection)
+            try await ChunkedRemoteForwarder.stream(
+                request: req,
+                fallbackMime: fallbackMime,
+                isHead: isHead,
+                connection: connection
+            )
+            awaitGracefulPeerClose(connection)
+        } catch let RedirectURLSignal.follow(nextURL) where redirectDepth < 3 {
+            await serveRemoteStream(
+                url: strippingAlrParam(nextURL),
+                userAgent: userAgent,
+                fallbackMime: fallbackMime,
+                rangeHeader: rangeHeader,
+                isHead: isHead,
+                connection: connection,
+                redirectDepth: redirectDepth + 1
+            )
+        } catch {
+            connection.cancel()
+        }
+    }
+
+    private enum RedirectURLSignal: Error {
+        case follow(URL)
+    }
+
+    private final class ChunkedRemoteForwarder: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+        private let fallbackMime: String
+        private let isHead: Bool
+        private let connection: NWConnection
+        private var continuation: CheckedContinuation<Void, Error>?
+        private var isTextRedirectProbe = false
+        private var redirectBuffer = Data()
+        private var didFinish = false
+        private let lock = NSLock()
+
+        init(fallbackMime: String, isHead: Bool, connection: NWConnection) {
+            self.fallbackMime = fallbackMime
+            self.isHead = isHead
+            self.connection = connection
+        }
+
+        static func stream(
+            request: URLRequest,
+            fallbackMime: String,
+            isHead: Bool,
+            connection: NWConnection
+        ) async throws {
+            let delegate = ChunkedRemoteForwarder(
+                fallbackMime: fallbackMime,
+                isHead: isHead,
+                connection: connection
+            )
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.timeoutIntervalForRequest = 20
+            cfg.timeoutIntervalForResource = 7200
+            let session = URLSession(configuration: cfg, delegate: delegate, delegateQueue: nil)
+            defer { session.finishTasksAndInvalidate() }
+
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                delegate.continuation = cont
+                let task = session.dataTask(with: request)
+                task.resume()
+            }
+        }
+
+        private func finishOnce(_ result: Result<Void, Error>) {
+            lock.lock()
+            guard !didFinish, let cont = continuation else {
+                lock.unlock()
                 return
             }
+            didFinish = true
+            continuation = nil
+            lock.unlock()
+            cont.resume(with: result)
+        }
 
+        func urlSession(
+            _ session: URLSession,
+            dataTask: URLSessionDataTask,
+            didReceive response: URLResponse,
+            completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+        ) {
+            guard let http = response as? HTTPURLResponse else {
+                completionHandler(.cancel)
+                finishOnce(.failure(URLError(.badServerResponse)))
+                return
+            }
             let rawMime = http.value(forHTTPHeaderField: "Content-Type") ?? fallbackMime
-            let cleanMime = rawMime.split(separator: ";").first.map(String.init)?.trimmingCharacters(in: .whitespaces) ?? fallbackMime
+            let cleanMime = rawMime.split(separator: ";").first.map(String.init)?
+                .trimmingCharacters(in: .whitespaces) ?? fallbackMime
 
-            // Safety net: if YouTube CDN ever responds with an `alr=yes` text/plain body redirect URL,
-            // read the URL string and transparently follow it to the real media server!
-            if http.statusCode == 200,
-                cleanMime.lowercased() == "text/plain",
-                redirectDepth < 3
-            {
-                var redirectBytes = Data()
-                for try await b in bytes {
-                    redirectBytes.append(b)
-                    if redirectBytes.count > 4096 { break }
-                }
-                if let textURL = String(data: redirectBytes, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                    textURL.hasPrefix("https://"),
-                    let nextURL = URL(string: textURL)
-                {
-                    await serveRemoteStream(
-                        url: strippingAlrParam(nextURL),
-                        userAgent: userAgent,
-                        fallbackMime: fallbackMime,
-                        rangeHeader: rangeHeader,
-                        isHead: isHead,
-                        connection: connection,
-                        redirectDepth: redirectDepth + 1
-                    )
-                    return
-                }
+            if http.statusCode == 200 && cleanMime.lowercased() == "text/plain" {
+                isTextRedirectProbe = true
+                completionHandler(.allow)
+                return
             }
 
             let code = http.statusCode
@@ -533,29 +595,66 @@ final class MacLocalStreamServer: @unchecked Sendable {
             if let contentRange = http.value(forHTTPHeaderField: "Content-Range") {
                 headers.append("Content-Range: \(contentRange)")
             }
-            let headerBlock = headers.joined(separator: "\r\n") + "\r\n\r\n"
+            let headerBlock = Data((headers.joined(separator: "\r\n") + "\r\n\r\n").utf8)
 
             if isHead || code >= 400 {
-                try await sendData(Data(headerBlock.utf8), on: connection, isComplete: true)
-                awaitGracefulPeerClose(connection)
+                connection.send(content: headerBlock, isComplete: true, completion: .contentProcessed { [weak self] err in
+                    if let err {
+                        self?.finishOnce(.failure(err))
+                    } else {
+                        self?.finishOnce(.success(()))
+                    }
+                })
+                completionHandler(.cancel)
                 return
             }
 
-            try await sendData(Data(headerBlock.utf8), on: connection, isComplete: false)
+            connection.send(content: headerBlock, isComplete: false, completion: .contentProcessed { [weak self] err in
+                if let err {
+                    dataTask.cancel()
+                    self?.finishOnce(.failure(err))
+                }
+            })
+            completionHandler(.allow)
+        }
 
-            var chunk = Data()
-            chunk.reserveCapacity(65_536)
-            for try await b in bytes {
-                chunk.append(b)
-                if chunk.count >= 65_536 {
-                    try await sendData(chunk, on: connection, isComplete: false)
-                    chunk.removeAll(keepingCapacity: true)
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+            if isTextRedirectProbe {
+                if redirectBuffer.count < 4096 {
+                    redirectBuffer.append(data)
+                }
+                return
+            }
+            connection.send(content: data, isComplete: false, completion: .contentProcessed { [weak self] err in
+                if let err {
+                    dataTask.cancel()
+                    self?.finishOnce(.failure(err))
+                }
+            })
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            if isTextRedirectProbe {
+                if let textURL = String(data: redirectBuffer, encoding: .utf8)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines),
+                    textURL.hasPrefix("https://"),
+                    let nextURL = URL(string: textURL)
+                {
+                    finishOnce(.failure(RedirectURLSignal.follow(nextURL)))
+                    return
                 }
             }
-            try await sendData(chunk, on: connection, isComplete: true)
-            awaitGracefulPeerClose(connection)
-        } catch {
-            connection.cancel()
+            if let error {
+                finishOnce(.failure(error))
+                return
+            }
+            connection.send(content: Data(), isComplete: true, completion: .contentProcessed { [weak self] err in
+                if let err {
+                    self?.finishOnce(.failure(err))
+                } else {
+                    self?.finishOnce(.success(()))
+                }
+            })
         }
     }
 
