@@ -237,6 +237,13 @@ public func parseHLSBestVariant(from manifest: String, baseURL: URL, minHeight: 
 /// YouTube's VisionOS master mixes H.264 and VP9 variants; tvOS may select an unsupported
 /// VP9 entry even when resolution hints are set. Filtering the master (rather than loading
 /// a video-only variant) keeps `EXT-X-MEDIA` audio groups and removes incompatible video.
+///
+/// - Parameters:
+///   - minimumHeight: when set, only tiers at or above this height are kept. If no tier
+///     qualifies, the single highest tier still `<= maximumHeight` is used as a fallback
+///     — an explicit 1080p selection degrades to 720p, never silently to 480p/360p.
+///   - maximumHeight: hard cap on the kept tier height.
+///   - requiredVideoCodec: when set, only entries whose CODECS contain this substring are kept.
 public func filterHLSMasterManifest(
     _ manifest: String,
     minimumHeight: Int? = nil,
@@ -244,46 +251,92 @@ public func filterHLSMasterManifest(
     requiredVideoCodec: String?
 ) -> String {
     let lines = manifest.components(separatedBy: .newlines)
-    var output: [String] = []
-    var shouldDropNextURI = false
 
-    for line in lines {
-        let trimmed = line.trimmingCharacters(in: .whitespaces)
+    func streamHeight(_ line: String) -> Int? {
+        line.trimmingCharacters(in: .whitespaces)
+            .range(of: #"RESOLUTION=\d+x(\d+)"#, options: .regularExpression)
+            .map { String(line.trimmingCharacters(in: .whitespaces)[$0]) }
+            .flatMap { $0.components(separatedBy: "x").last }
+            .flatMap(Int.init)
+    }
 
-        if shouldDropNextURI {
-            if trimmed.isEmpty { continue }
-            if trimmed.hasPrefix("#EXT-X-STREAM-INF:") {
-                shouldDropNextURI = false
-            } else if trimmed.hasPrefix("#") {
-                output.append(line)
-                continue
-            } else {
-                shouldDropNextURI = false
-                continue
+    func codecMatches(_ line: String) -> Bool {
+        requiredVideoCodec.map { line.trimmingCharacters(in: .whitespaces).localizedCaseInsensitiveContains($0) } ?? true
+    }
+
+    /// Keeps a `STREAM-INF` entry (at index `i`) plus the URI line that immediately follows it.
+    func keepEntry(at i: Int, into indices: inout Set<Int>) {
+        indices.insert(i)
+        var j = i + 1
+        while j < lines.count {
+            let next = lines[j].trimmingCharacters(in: .whitespaces)
+            if next.isEmpty { j += 1; continue }
+            if next.hasPrefix("#") { break }
+            indices.insert(j)
+            break
+        }
+    }
+
+    var keep: Set<Int> = []
+    var keptAnyVideoEntry = false
+
+    // Pass 1 — exact tier: keep entries at >= minimumHeight (when set) and <= maximumHeight.
+    var i = 0
+    while i < lines.count {
+        let trimmed = lines[i].trimmingCharacters(in: .whitespaces)
+        if trimmed.hasPrefix("#EXT-X-STREAM-INF:"),
+            let height = streamHeight(trimmed),
+            codecMatches(trimmed),
+            height <= maximumHeight,
+            minimumHeight.map({ height >= $0 }) ?? true
+        {
+            keep.insert(i)
+            keepEntry(at: i, into: &keep)
+            keptAnyVideoEntry = true
+        }
+        i += 1
+    }
+
+    // Pass 2 — fallback: no entry met minimumHeight, so keep only the single best
+    // tier still at or under maximumHeight (best available <= target).
+    if let minimumHeight, !keptAnyVideoEntry {
+        keep.removeAll()
+        let candidateHeights = lines.compactMap { line -> Int? in
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard trimmed.hasPrefix("#EXT-X-STREAM-INF:"), codecMatches(trimmed) else { return nil }
+            return streamHeight(trimmed)
+        }
+        if let bestHeight = candidateHeights.filter({ $0 <= maximumHeight }).max() {
+            i = 0
+            while i < lines.count {
+                let trimmed = lines[i].trimmingCharacters(in: .whitespaces)
+                if trimmed.hasPrefix("#EXT-X-STREAM-INF:"),
+                    let height = streamHeight(trimmed),
+                    height == bestHeight,
+                    codecMatches(trimmed)
+                {
+                    keep.insert(i)
+                    keepEntry(at: i, into: &keep)
+                }
+                i += 1
             }
         }
+    }
 
-        if trimmed.hasPrefix("#EXT-X-STREAM-INF:") {
-            let height: Int? =
-                trimmed
-                .range(of: #"RESOLUTION=\d+x(\d+)"#, options: .regularExpression)
-                .map { String(trimmed[$0]) }
-                .flatMap { $0.components(separatedBy: "x").last }
-                .flatMap(Int.init)
-            let codecMatches = requiredVideoCodec.map { trimmed.localizedCaseInsensitiveContains($0) } ?? true
-            let minMatches = minimumHeight.map { minH in (height ?? 0) >= minH } ?? true
-            guard codecMatches, minMatches, let height, height <= maximumHeight else {
-                shouldDropNextURI = true
-                continue
-            }
+    var output: [String] = []
+    for (idx, line) in lines.enumerated() {
+        if keep.contains(idx) {
             output.append(line)
             continue
         }
-
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        if trimmed.hasPrefix("#EXT-X-STREAM-INF:") {
+            continue // dropped video variant header
+        }
         if trimmed.hasPrefix("#EXT-X-MEDIA:"),
-            trimmed.localizedCaseInsensitiveContains("TYPE=AUDIO"),
-            hlsMediaLineIsOriginalAudio(trimmed)
+            trimmed.localizedCaseInsensitiveContains("TYPE=AUDIO")
         {
+            // Keep the audio rendition, marked default so AVPlayer has something to play.
             if trimmed.contains("DEFAULT=NO") {
                 output.append(line.replacingOccurrences(of: "DEFAULT=NO", with: "DEFAULT=YES"))
             } else if !trimmed.contains("DEFAULT=") {
@@ -293,8 +346,10 @@ public func filterHLSMasterManifest(
             }
             continue
         }
-
-        output.append(line)
+        if trimmed.hasPrefix("#") {
+            output.append(line) // keep other tags (#EXTM3U, etc.)
+        }
+        // Dropped variant URI lines are omitted.
     }
 
     return output.joined(separator: "\n")
