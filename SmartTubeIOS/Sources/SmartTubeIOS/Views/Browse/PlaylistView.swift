@@ -78,7 +78,12 @@ public struct PlaylistView: View {
         }
         #endif
         .navigationDestination(item: $channelDestination) { dest in
+            #if os(macOS)
             ChannelView(channelId: dest.channelId)
+                .environment(macPlayerCoordinator ?? MacPlayerCoordinator.shared)
+            #else
+            ChannelView(channelId: dest.channelId)
+            #endif
         }
         .onReceive(NotificationCenter.default.publisher(for: .openChannel)) { note in
             guard let channelId = note.userInfo?["channelId"] as? String, !channelId.isEmpty else { return }
@@ -123,7 +128,7 @@ public struct PlaylistView: View {
                                 let startIdx =
                                     video.playlistIndex ?? captured.firstIndex(where: { $0.id == video.id }) ?? 0
                                 let toPlay = await CurrentQueueStore.shared.videoAt(index: startIdx) ?? video
-                                macPlayerCoordinator?.open(
+                                (macPlayerCoordinator ?? MacPlayerCoordinator.shared).open(
                                     video: toPlay,
                                     api: api,
                                     settings: store.settings,
@@ -221,7 +226,7 @@ public struct PlaylistView: View {
                                 let startIdx =
                                     video.playlistIndex ?? captured.firstIndex(where: { $0.id == video.id }) ?? 0
                                 let toPlay = await CurrentQueueStore.shared.videoAt(index: startIdx) ?? video
-                                macPlayerCoordinator?.open(
+                                (macPlayerCoordinator ?? MacPlayerCoordinator.shared).open(
                                     video: toPlay,
                                     api: api,
                                     settings: store.settings,

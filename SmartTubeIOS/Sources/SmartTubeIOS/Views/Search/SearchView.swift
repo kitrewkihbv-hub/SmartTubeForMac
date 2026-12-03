@@ -66,7 +66,12 @@ public struct SearchView: View {
         .toolbar(.hidden, for: .navigationBar)
         #endif
         .navigationDestination(item: $channelDestination) { dest in
+            #if os(macOS)
             ChannelView(channelId: dest.channelId)
+                .environment(macPlayerCoordinator ?? MacPlayerCoordinator.shared)
+            #else
+            ChannelView(channelId: dest.channelId)
+            #endif
         }
         .onReceive(NotificationCenter.default.publisher(for: .openChannel)) { note in
             guard let channelId = note.userInfo?["channelId"] as? String, !channelId.isEmpty else { return }
@@ -236,17 +241,13 @@ public struct SearchView: View {
                         #if os(iOS)
                         playerRouter.open(video: toPlay, api: api)
                         #elseif os(macOS)
-                        if let macPlayerCoordinator {
-                            macPlayerCoordinator.open(
-                                video: toPlay,
-                                api: api,
-                                settings: store.settings,
-                                authToken: auth.accessToken,
-                                sapisid: auth.sapisid
-                            )
-                        } else {
-                            selectedVideo = toPlay
-                        }
+                        (macPlayerCoordinator ?? MacPlayerCoordinator.shared).open(
+                            video: toPlay,
+                            api: api,
+                            settings: store.settings,
+                            authToken: auth.accessToken,
+                            sapisid: auth.sapisid
+                        )
                         #else
                         selectedVideo = toPlay
                         #endif

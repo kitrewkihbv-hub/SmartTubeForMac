@@ -107,18 +107,15 @@ public struct VideoCardView: View {
             // BotGuard.prepare() is idempotent (no-op if already ready, or coalescences with
             // an ongoing task), so all card tasks joining the same prepare() call pay ≤8 s
             // total — not per-card.
-            #if canImport(WebKit)
+            #if canImport(WebKit) && !os(macOS)
             await BotGuardWebViewRunner.shared.prepare()
             // iOS uses TOS player (WKWebView embed) by default — HLS URLs are never
             // consumed there, so pre-warming the HLS extractor is pure waste and the
             // primary source of the SlowLoad NON_FATAL (4497ms per card on scroll).
-            // Mac/tvOS still use AVPlayer and need the pre-warm.
+            // macOS uses MacGooglePlayerViewModel (direct InnerTube AndroidVR/iOS streams),
+            // so only tvOS needs the WKWebView HLS pre-warm.
             #if !os(iOS)
-            #if os(macOS)
-            let shouldPreWarmHLS = !store.settings.useTOSPlayerOnMac
-            #else
             let shouldPreWarmHLS = true
-            #endif
             if shouldPreWarmHLS && !video.isShort
                 && YouTubeWebViewHLSExtractor.activePreWarmLoops < YouTubeWebViewHLSExtractor.maxPreWarmLoops
             {
@@ -162,9 +159,22 @@ public struct VideoCardView: View {
         }
         .contextMenu {
             #if os(macOS)
-            if let macPlayerCoordinator {
+            let coordinator = macPlayerCoordinator ?? MacPlayerCoordinator.shared
+            Button {
+                coordinator.open(
+                    video: video,
+                    api: api,
+                    settings: store.settings,
+                    authToken: authService.accessToken,
+                    sapisid: authService.sapisid,
+                    forceBuiltIn: true
+                )
+            } label: {
+                Label("Play in SmartTube", systemImage: "play.fill")
+            }
+            if store.settings.pipEnabled {
                 Button {
-                    macPlayerCoordinator.open(
+                    coordinator.open(
                         video: video,
                         api: api,
                         settings: store.settings,
@@ -172,37 +182,23 @@ public struct VideoCardView: View {
                         sapisid: authService.sapisid,
                         forceBuiltIn: true
                     )
-                } label: {
-                    Label("Play in SmartTube", systemImage: "play.fill")
-                }
-                if store.settings.pipEnabled {
-                    Button {
-                        macPlayerCoordinator.open(
-                            video: video,
-                            api: api,
-                            settings: store.settings,
-                            authToken: authService.accessToken,
-                            sapisid: authService.sapisid,
-                            forceBuiltIn: true
-                        )
-                        if !macPlayerCoordinator.isPiPActive {
-                            macPlayerCoordinator.togglePiP()
-                        }
-                        macPlayerCoordinator.minimizeOrNavigateAway(settings: store.settings)
-                    } label: {
-                        Label("Play in Picture-in-Picture", systemImage: "pip.enter")
+                    if !coordinator.isPiPActive {
+                        coordinator.togglePiP()
                     }
+                    coordinator.minimizeOrNavigateAway(settings: store.settings)
+                } label: {
+                    Label("Play in Picture-in-Picture", systemImage: "pip.enter")
                 }
-                Menu("Open in External Player") {
-                    ForEach(
-                        AppSettings.MacExternalPlayer.allCases.filter { $0 != .builtIn },
-                        id: \.self
-                    ) { target in
-                        Button {
-                            _ = MacPlayerCoordinator.openInExternalPlayer(target, videoId: video.id)
-                        } label: {
-                            Label(target.rawValue, systemImage: "arrow.up.forward.app")
-                        }
+            }
+            Menu("Open in External Player") {
+                ForEach(
+                    AppSettings.MacExternalPlayer.allCases.filter { $0 != .builtIn },
+                    id: \.self
+                ) { target in
+                    Button {
+                        _ = MacPlayerCoordinator.openInExternalPlayer(target, videoId: video.id)
+                    } label: {
+                        Label(target.rawValue, systemImage: "arrow.up.forward.app")
                     }
                 }
             }
@@ -707,14 +703,10 @@ public struct VideoCardView: View {
             .task(id: video.id) {
                 // Reset so a reused card slot always tries the primary URL for the new video.
                 thumbnailFallbackIndex = -1
-                #if canImport(WebKit)
+                #if canImport(WebKit) && !os(macOS)
                 await BotGuardWebViewRunner.shared.prepare()
                 #if !os(iOS)
-                #if os(macOS)
-                let shouldPreWarmThumbHLS = !store.settings.useTOSPlayerOnMac
-                #else
                 let shouldPreWarmThumbHLS = true
-                #endif
                 if shouldPreWarmThumbHLS && !video.isShort {
                     let videoId = video.id
                     while !Task.isCancelled {

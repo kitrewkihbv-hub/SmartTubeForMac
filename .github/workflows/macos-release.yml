@@ -57,6 +57,15 @@ jobs:
           kill "$APP_PID" 2>/dev/null || true
           rm -rf "$SMOKE_DIR"
 
+      - name: Run Channel & Renderer Unit Tests
+        run: |
+          TEST_DIR="$(mktemp -d /tmp/smarttube-tests.XXXXXX)"
+          rsync -a --exclude '.build' SmartTubeIOS/ "$TEST_DIR/"
+          python3 -c 'import sys; p=sys.argv[1]; open(p,"w").write(open(p).read().replace(".swiftLanguageMode(.v6)",".swiftLanguageMode(.v5)"))' "$TEST_DIR/Package.swift"
+          swift test --package-path "$TEST_DIR" -Xswiftc -DENABLE_DOWNLOADS \
+            --filter "ChannelViewModelTests|VideoPublishAgeParserTests|MorpheOverhaulTests"
+          rm -rf "$TEST_DIR"
+
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -71,9 +80,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v6.1-morphe-macos"
-          TITLE="SmartTube for macOS v6.1 — In-App Google HTML5 Player (1080p/720p HD) + Fixed Offline Downloads"
-          NOTES=$'### SmartTube for macOS v6.1\n\n#### Fixed in v6.1\n- **In-App Google HTML5 Player Now Works Directly Inside the App (Default on Launch):**\n  - Fixed `MacLocalStreamServer` closing connections with `NWConnection.cancel()` (`TCP RST` / `ECONNRESET`) right after `bytes=0-1` probes, and removed `&alr=yes` (which caused YouTube CDN to return a `text/plain` redirect URL string instead of MP4 video bytes).\n  - Enabled the **In-App Google Player** by default on macOS (`useTOSPlayerOnMac = false` + automatic one-time migration) so clicking any video plays immediately inside the app.\n- **Upgraded Quality from 360p to Crisp 1080p HD & 720p HD:**\n  - Added native HTTPS HLS resolution selection (`1080p HD`, `720p HD`, `480p`, `360p`, `Auto HD`) from `WebSafari` / `MWEB` / `TVEmbedded` / `AndroidVR` plus `AndroidVR` 1080p/720p adaptive H.264+AAC streams, defaulting to **1080p HD / 720p HD** instead of 360p.\n  - Upgraded `Open in Google Chrome` (`⋮ → Open in Google Chrome`) to launch a **1080p / 720p HD** player stream as well.\n- **Fixed Offline Downloaded Videos (Playback + 1080p/720p HD Downloads):**\n  - Offline `.mp4` files now play directly off local storage (`file://` via `WKWebView.loadFileURL` with zero network required).\n  - Fixed Mac downloads saving a `text/plain` redirect stub due to `alr=yes`, upgraded Mac downloads to mux **1080p / 720p HD** H.264+AAC MP4s with `AVURLAsset` track validation, and added automatic self-healing for any broken stubs saved in `v6.0`.\n\n#### Install\n- **`SmartTube-macOS.app.zip`** — Unzip and drag `SmartTube.app` into `/Applications` (choose **Replace**).\n- **`SmartTube-macOS.dmg`** — Open the disk image and drag `SmartTube` onto `Applications` (choose **Replace**).\n\n> **First Launch Tip:** After replacing `/Applications/SmartTube.app`, run once if Gatekeeper prompts:\n> ```bash\n> xattr -cr /Applications/SmartTube.app\n> ```'
+          TAG="v6.2-morphe-macos"
+          TITLE="SmartTube for macOS v6.2 — Fixed Channel Video Clicks + Creator Avatars & Metadata"
+          NOTES=$'### SmartTube for macOS v6.2\n\n#### Fixed in v6.2\n- **Fixed Clicking Videos & Shorts on Channel Pages (`ChannelView`):**\n  - Fixed `MacPlayerCoordinator` becoming `nil` inside pushed `NavigationStack` destinations (`ChannelView` and `PlaylistView`) after tapping a creator avatar/name from a playing video, where the fallback `.navigationDestination` silently no-op\x27d due to duplicate `Video` destination registration.\n  - Replaced `ChannelView`\x27s nested `LazyVStack` + `LazyVGrid` layout with `VideoGridSection` inside a standard `VStack` (matching `Home` and `Search`) and wrapped `Shorts` cards in macOS `Button` handlers so every channel video and Short opens and plays immediately on click.\n  - Clipped `WebPlayerHostNSView` bounds during Mini-Player transitions and stopped unnecessary background `YouTubeWebViewHLSExtractor` `WKWebView` pre-warm loops on macOS.\n- **Fixed Channel Card Avatars & View Counts:**\n  - Fixed `parseLockupViewModel` and `ChannelViewModel` so channel-grid cards display the creator\x27s real circular avatar and channel name (instead of digits like `4` / `7` / `1` taken from `"419K views"`), along with formatted view counts, upload dates, and duration badges.\n- **Includes All v6.1 Improvements:** In-app Google HTML5 Direct Player by default (`1080p HD` / `720p HD`), direct `file://` offline playback, 1080p/720p MP4 downloads, compact Mini-Player, and movable/resizable App PiP.\n\n#### Install\n- **`SmartTube-macOS.app.zip`** — Unzip and drag `SmartTube.app` into `/Applications` (choose **Replace**).\n- **`SmartTube-macOS.dmg`** — Open the disk image and drag `SmartTube` onto `Applications` (choose **Replace**).\n\n> **First Launch Tip:** After replacing `/Applications/SmartTube.app`, run once if Gatekeeper prompts:\n> ```bash\n> xattr -cr /Applications/SmartTube.app\n> ```'
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" \
               releases/SmartTube-macOS.app.zip \
@@ -89,7 +98,7 @@ jobs:
               --title "$TITLE" \
               --notes "$NOTES"
           fi
-          for OLD_TAG in "v6.0-morphe-macos" "v5.9-morphe-macos" "v5.8-morphe-macos" "v5.7-morphe-macos" "v5.6-morphe-macos" "v5.5-morphe-macos" "v5.4-morphe-macos" "v5.3-morphe-macos" "v5.2-morphe-macos" "v5.1-morphe-macos"; do
+          for OLD_TAG in "v6.1-morphe-macos" "v6.0-morphe-macos" "v5.9-morphe-macos" "v5.8-morphe-macos" "v5.7-morphe-macos" "v5.6-morphe-macos" "v5.5-morphe-macos" "v5.4-morphe-macos" "v5.3-morphe-macos" "v5.2-morphe-macos" "v5.1-morphe-macos"; do
             if gh release view "$OLD_TAG" >/dev/null 2>&1; then
               gh release upload "$OLD_TAG" \
                 releases/SmartTube-macOS.app.zip \

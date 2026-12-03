@@ -198,4 +198,39 @@ struct LockupViewModelPublishAgeTests {
             video.publishedAt == nil,
             "publishedAt should be nil when no row contains a relative date string")
     }
+
+    @Test("parseLockupViewModel on channel page (single stats row) leaves channelTitle empty and parses viewCount + age")
+    func lockupViewModel_channelPageSingleStatsRow_parsesViewsAndAgeWithoutPollutingChannelTitle() async throws {
+        var lockup = makeLockup(metadataRows: [
+            [
+                "metadataParts": [
+                    ["text": ["content": "419K views"]],
+                    ["text": ["content": "2 days ago"]],
+                ]
+            ]
+        ])
+        lockup["contentImage"] = [
+            "thumbnailViewModel": [
+                "image": ["thumbnails": [["url": "https://i.ytimg.com/vi/lockupvid/hqdefault.jpg"]]],
+                "overlays": [
+                    [
+                        "thumbnailOverlayBadgeViewModel": [
+                            "thumbnailBadges": [
+                                ["thumbnailBadgeViewModel": ["text": "18:42"]]
+                            ]
+                        ]
+                    ]
+                ],
+            ]
+        ]
+        let response = makeLockupViewModelAgeResponse(lockup)
+        let api = InnerTubeAPI()
+        let group = try await api.parseVideoGroupForTesting(response, title: nil)
+        let video = try #require(group.videos.first)
+        #expect(video.channelTitle.isEmpty, "Stats row must not be mistaken for channelTitle")
+        #expect(video.viewCount == 419_000)
+        #expect(video.publishedAt != nil)
+        #expect(video.publishedTimeText == "2 days ago")
+        #expect(video.duration == 18 * 60 + 42)
+    }
 }

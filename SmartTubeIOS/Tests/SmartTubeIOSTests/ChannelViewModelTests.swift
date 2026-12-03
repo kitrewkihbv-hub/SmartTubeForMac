@@ -99,4 +99,47 @@ struct ChannelViewModelTests {
         #expect(vm.shorts.map(\.id) == ["homeShort1"])
         #expect(vm.error == nil)
     }
+
+    @Test("Channel videos inherit channel title, id, and avatar instead of view-count strings")
+    func channelVideosInheritChannelMetadataAndAvatar() async {
+        let avatar = URL(string: "https://yt3.ggpht.com/flamingo=s176-c")!
+        let mock = MockInnerTubeAPI()
+        mock.channelResult = (
+            Channel(id: "UCflamingo", title: "Flamingo", thumbnailURL: avatar),
+            VideoGroup(
+                title: "Home",
+                videos: [Video(id: "short1", title: "Short 1", channelTitle: "", isShort: true)]
+            )
+        )
+        mock.channelVideosResult = VideoGroup(
+            title: "Videos",
+            videos: [
+                Video(id: "v1", title: "SUZY SAYS.", channelTitle: ""),
+                Video(id: "v2", title: "GTA VI", channelTitle: "1.7M views"),
+            ],
+            nextPageToken: "p2"
+        )
+        let vm = ChannelViewModel(api: mock)
+        await vm.loadAsync(channelId: "UCflamingo")
+
+        #expect(vm.videos.count == 2)
+        #expect(vm.videos[0].channelTitle == "Flamingo")
+        #expect(vm.videos[0].channelId == "UCflamingo")
+        #expect(vm.videos[0].channelAvatarURL == avatar)
+        #expect(vm.videos[1].channelTitle == "Flamingo")
+        #expect(vm.videos[1].viewCount == 1_700_000)
+        #expect(vm.videos[1].channelAvatarURL == avatar)
+        #expect(vm.shorts.first?.channelTitle == "Flamingo")
+        #expect(vm.shorts.first?.channelAvatarURL == avatar)
+
+        mock.channelVideosResult = VideoGroup(
+            title: "Videos",
+            videos: [Video(id: "v3", title: "SAY CHEESE!", channelTitle: "419K views")]
+        )
+        await vm.loadMoreAsync()
+
+        #expect(vm.videos.last?.channelTitle == "Flamingo")
+        #expect(vm.videos.last?.viewCount == 419_000)
+        #expect(vm.videos.last?.channelAvatarURL == avatar)
+    }
 }

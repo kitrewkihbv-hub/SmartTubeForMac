@@ -17,6 +17,11 @@ private let macCoordLog = Logger(subsystem: "com.void.smarttube.app", category: 
 @MainActor
 @Observable
 public final class MacPlayerCoordinator {
+    /// Shared singleton owned by `MainSidebarView` on macOS so views pushed onto
+    /// `NavigationStack` via `.navigationDestination` (`ChannelView`, `PlaylistView`, etc.)
+    /// always resolve the live coordinator even if AppKit's pushed `NSHostingController`
+    /// drops custom `@Observable` environment values.
+    public static let shared = MacPlayerCoordinator()
 
     public enum Presentation: Sendable {
         case hidden

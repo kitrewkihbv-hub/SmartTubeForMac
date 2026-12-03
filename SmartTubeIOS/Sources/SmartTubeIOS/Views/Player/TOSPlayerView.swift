@@ -983,7 +983,19 @@ final class WebPlayerHostNSView: NSView {
 
     override var isOpaque: Bool { true }
 
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        clipsToBounds = true
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        clipsToBounds = true
+    }
+
     func claim(_ webView: WKWebView) {
+        clipsToBounds = true
+        layer?.masksToBounds = true
         hostedWebView = webView
         for sub in subviews where sub !== webView {
             sub.removeFromSuperview()
@@ -992,6 +1004,10 @@ final class WebPlayerHostNSView: NSView {
             webView.removeFromSuperview()
             webView.translatesAutoresizingMaskIntoConstraints = true
             webView.autoresizingMask = [.width, .height]
+            webView.frame = CGRect(
+                origin: .zero,
+                size: CGSize(width: max(bounds.width, 1), height: max(bounds.height, 1))
+            )
             addSubview(webView)
         }
         syncWebViewGeometry(forceJSResize: true)

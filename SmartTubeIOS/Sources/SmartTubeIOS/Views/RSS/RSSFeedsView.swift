@@ -124,17 +124,13 @@ struct RSSFeedsView: View {
                     #if os(iOS)
                     playerRouter.open(video: video, api: api)
                     #elseif os(macOS)
-                    if let macPlayerCoordinator {
-                        macPlayerCoordinator.open(
-                            video: video,
-                            api: api,
-                            settings: store.settings,
-                            authToken: auth.accessToken,
-                            sapisid: auth.sapisid
-                        )
-                    } else {
-                        selectedVideo = video
-                    }
+                    (macPlayerCoordinator ?? MacPlayerCoordinator.shared).open(
+                        video: video,
+                        api: api,
+                        settings: store.settings,
+                        authToken: auth.accessToken,
+                        sapisid: auth.sapisid
+                    )
                     #else
                     selectedVideo = video
                     #endif

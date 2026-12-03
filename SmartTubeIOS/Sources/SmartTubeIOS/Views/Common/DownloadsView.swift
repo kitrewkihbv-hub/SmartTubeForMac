@@ -359,7 +359,7 @@ struct DownloadsView: View {
     }
 
     private func playOffline(_ entry: DownloadedVideo) {
-        macCoordinator?.open(
+        (macCoordinator ?? MacPlayerCoordinator.shared).open(
             video: entry.video,
             api: api,
             settings: store.settings,

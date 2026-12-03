@@ -399,7 +399,7 @@ struct MainSidebarView: View {
     #endif
 
     @State private var searchVM = SearchViewModel()
-    @State private var playerCoordinator = MacPlayerCoordinator()
+    @State private var playerCoordinator = MacPlayerCoordinator.shared
     @State private var selectedDestination: MacSidebarDestination = .home
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var savedColumnVisibility: NavigationSplitViewVisibility = .all
@@ -446,6 +446,7 @@ struct MainSidebarView: View {
                                 watchPageView
                             } else {
                                 destinationContainer(for: selectedDestination)
+                                    .environment(playerCoordinator)
                             }
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)

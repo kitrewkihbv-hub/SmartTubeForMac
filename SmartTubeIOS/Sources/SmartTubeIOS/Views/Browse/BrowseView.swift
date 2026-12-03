@@ -43,10 +43,20 @@ public struct BrowseView: View {
         }
         #endif
         .navigationDestination(item: $selectedPlaylist) { stub in
+            #if os(macOS)
             PlaylistView(playlistId: stub.id, playlistTitle: stub.title, api: api)
+                .environment(macPlayerCoordinator ?? MacPlayerCoordinator.shared)
+            #else
+            PlaylistView(playlistId: stub.id, playlistTitle: stub.title, api: api)
+            #endif
         }
         .navigationDestination(item: $channelDestination) { dest in
+            #if os(macOS)
             ChannelView(channelId: dest.channelId)
+                .environment(macPlayerCoordinator ?? MacPlayerCoordinator.shared)
+            #else
+            ChannelView(channelId: dest.channelId)
+            #endif
         }
         .onReceive(NotificationCenter.default.publisher(for: .openChannel)) { note in
             guard let channelId = note.userInfo?["channelId"] as? String, !channelId.isEmpty else { return }
@@ -113,7 +123,7 @@ public struct BrowseView: View {
             selectedPlaylist = video
         } else if video.isShort {
             #if os(macOS)
-            macPlayerCoordinator?.open(
+            (macPlayerCoordinator ?? MacPlayerCoordinator.shared).open(
                 video: video,
                 api: api,
                 settings: settings.settings,
@@ -129,7 +139,7 @@ public struct BrowseView: View {
             #if os(iOS)
             playerRouter.open(video: video, api: api)
             #elseif os(macOS)
-            macPlayerCoordinator?.open(
+            (macPlayerCoordinator ?? MacPlayerCoordinator.shared).open(
                 video: video,
                 api: api,
                 settings: settings.settings,

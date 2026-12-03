@@ -56,17 +56,21 @@ public struct ChannelView: View {
             PlayerView(video: video, api: api)
         }
         #endif
-        #if os(macOS)
-        .navigationDestination(item: $selectedVideo) { video in
-            PlayerView(video: video, api: api)
-        }
-        #endif
         .navigationDestination(item: $channelDestination) { dest in
+            #if os(macOS)
             ChannelView(channelId: dest.channelId)
+                .environment(macPlayerCoordinator ?? MacPlayerCoordinator.shared)
+            #else
+            ChannelView(channelId: dest.channelId)
+            #endif
         }
         .onReceive(NotificationCenter.default.publisher(for: .openChannel)) { note in
-            guard let channelId = note.userInfo?["channelId"] as? String, !channelId.isEmpty else { return }
-            channelDestination = ChannelDestination(channelId: channelId)
+            guard let nextChannelId = note.userInfo?["channelId"] as? String,
+                !nextChannelId.isEmpty,
+                nextChannelId != channelId,
+                nextChannelId != vm.channel?.id
+            else { return }
+            channelDestination = ChannelDestination(channelId: nextChannelId)
         }
         #if !os(macOS)
         .fullScreenCover(item: $shortsPresentation) { target in
@@ -115,7 +119,7 @@ public struct ChannelView: View {
 
     private var content: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 0) {
                 // Channel header
                 if let channel = vm.channel {
                     channelHeader(channel)
@@ -160,26 +164,18 @@ public struct ChannelView: View {
     // MARK: - Grid layouts
 
     private func videosGrid(_ videos: [Video]) -> some View {
+        #if os(macOS)
+        VideoGridSection(
+            videos: videos,
+            onSelect: { video in openChannelVideoOnMac(video, from: videos) },
+            loadMore: { vm.loadMore() }
+        )
+        #else
         let compact = store.settings.compactThumbnails
         return Group {
             if compact {
                 LazyVStack(spacing: 0) {
                     ForEach(videos) { video in
-                        #if os(macOS)
-                        Button {
-                            openChannelVideoOnMac(video)
-                        } label: {
-                            VideoCardView(video: video, compact: true)
-                                .padding(.horizontal)
-                                .padding(.vertical, 6)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("video.card.\(video.id)")
-                        .onAppear {
-                            if video.id == vm.videos.last?.id { vm.loadMore() }
-                        }
-                        #else
                         VideoCardView(video: video, compact: true)
                             .padding(.horizontal)
                             .padding(.vertical, 6)
@@ -194,7 +190,6 @@ public struct ChannelView: View {
                             .onAppear {
                                 if video.id == vm.videos.last?.id { vm.loadMore() }
                             }
-                        #endif
                         Divider().padding(.horizontal)
                     }
                 }
@@ -229,19 +224,6 @@ public struct ChannelView: View {
                     spacing: videoGridRowSpacing
                 ) {
                     ForEach(videos) { video in
-                        #if os(macOS)
-                        Button {
-                            openChannelVideoOnMac(video)
-                        } label: {
-                            VideoCardView(video: video, compact: false)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("video.card.\(video.id)")
-                        .onAppear {
-                            if video.id == vm.videos.last?.id { vm.loadMore() }
-                        }
-                        #else
                         VideoCardView(video: video, compact: false)
                             .accessibilityIdentifier("video.card.\(video.id)")
                             .onTapGesture {
@@ -254,7 +236,6 @@ public struct ChannelView: View {
                             .onAppear {
                                 if video.id == vm.videos.last?.id { vm.loadMore() }
                             }
-                        #endif
                     }
                 }
                 .id(isLandscapeLayout)  // reset on column-count change — see VideoGridSection (#82)
@@ -262,15 +243,28 @@ public struct ChannelView: View {
                 #endif
             }
         }
+        #endif
     }
 
     private func shortsGrid(_ videos: [Video]) -> some View {
         let columns = [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
         return LazyVGrid(columns: columns, spacing: 8) {
             ForEach(videos) { video in
+                #if os(macOS)
+                Button {
+                    selectShort(video, from: videos)
+                } label: {
+                    VideoCardView(video: video)
+                        .aspectRatio(9 / 16, contentMode: .fit)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("video.card.\(video.id)")
+                #else
                 VideoCardView(video: video)
                     .aspectRatio(9 / 16, contentMode: .fit)
                     .onTapGesture { selectShort(video, from: videos) }
+                #endif
             }
         }
         .padding(.horizontal)
@@ -279,7 +273,7 @@ public struct ChannelView: View {
 
     private func selectShort(_ video: Video, from videos: [Video]) {
         #if os(macOS)
-        openChannelVideoOnMac(video)
+        openChannelVideoOnMac(video, from: videos)
         #else
         let idx = videos.firstIndex(where: { $0.id == video.id }) ?? 0
         shortsPresentation = ShortsPresentation(videos: videos, startIndex: idx)
@@ -287,17 +281,19 @@ public struct ChannelView: View {
     }
 
     #if os(macOS)
-    private func openChannelVideoOnMac(_ video: Video) {
-        if let macPlayerCoordinator {
-            macPlayerCoordinator.open(
-                video: video,
-                api: api,
-                settings: store.settings,
-                authToken: auth.accessToken,
-                sapisid: auth.sapisid
-            )
-        } else {
-            selectedVideo = video
+    private func openChannelVideoOnMac(_ video: Video, from list: [Video] = []) {
+        let coordinator = macPlayerCoordinator ?? MacPlayerCoordinator.shared
+        let queueSource = list.isEmpty ? filteredVideos : list
+        coordinator.open(
+            video: video,
+            api: api,
+            settings: store.settings,
+            authToken: auth.accessToken,
+            sapisid: auth.sapisid
+        )
+        Task {
+            await CurrentQueueStore.shared.replaceAll(with: queueSource)
+            coordinator.refreshQueueSnapshot()
         }
     }
     #endif

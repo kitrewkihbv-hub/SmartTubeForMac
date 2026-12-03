@@ -783,18 +783,47 @@ extension InnerTubeAPI {
         }()
 
         // channelTitle + channelId: metadata.lockupMetadataViewModel.metadata.contentMetadataViewModel.metadataRows
-        // The first row typically contains the channel name with a browseEndpoint for the channel.
+        // On Home/Search feeds, row 0 contains the channel name and row 1 contains views + age.
+        // On Channel pages, YouTube omits the channel-name row so row 0 is already ["419K views", "2 days ago"].
         let metaContentVM = (lockupMeta?["metadata"] as? [String: Any])?["contentMetadataViewModel"] as? [String: Any]
         let metaRows = metaContentVM?["metadataRows"] as? [[String: Any]] ?? []
 
-        let channelTitle: String = {
+        let firstPartDict: [String: Any]? = {
             guard let firstRow = metaRows.first,
-                let parts = firstRow["metadataParts"] as? [[String: Any]],
-                let firstPart = parts.first,
-                let text = firstPart["text"] as? [String: Any]
-            else { return "" }
+                let parts = firstRow["metadataParts"] as? [[String: Any]]
+            else { return nil }
+            return parts.first?["text"] as? [String: Any]
+        }()
+
+        let rawFirstText: String = {
+            guard let text = firstPartDict else { return "" }
             return text["content"] as? String ?? extractText(text) ?? ""
         }()
+
+        let firstPartHasChannelLink: Bool = {
+            guard let commandRuns = firstPartDict?["commandRuns"] as? [[String: Any]] else { return false }
+            for run in commandRuns {
+                if let cmd = (run["onTap"] as? [String: Any])?["innertubeCommand"] as? [String: Any],
+                    let browseId = (cmd["browseEndpoint"] as? [String: Any])?["browseId"] as? String,
+                    browseId.hasPrefix("UC") || browseId.hasPrefix("@")
+                {
+                    return true
+                }
+            }
+            return false
+        }()
+
+        let firstRowIsStats: Bool = {
+            guard !rawFirstText.isEmpty, !firstPartHasChannelLink else { return false }
+            if parseRelativeDate(rawFirstText) != nil { return true }
+            return rawFirstText.range(
+                of: #"(?i)\b(views?|watching|waiting|subscribers?|streamed|premiered|scheduled)\b"#,
+                options: .regularExpression
+            ) != nil
+        }()
+
+        let channelTitle: String = firstRowIsStats ? "" : rawFirstText
+        let statsRows: [[String: Any]] = firstRowIsStats ? metaRows : Array(metaRows.dropFirst())
 
         // Extract channel avatar + fallback channelId from lockupMetadataViewModel.image.decoratedAvatarViewModel
         let lockupImageDict = lockupMeta?["image"] as? [String: Any]
@@ -877,14 +906,34 @@ extension InnerTubeAPI {
             }
         }
 
-        let publishedAt: Date? = {
-            for row in metaRows.dropFirst() {
+        let publishedInfo: (date: Date, text: String)? = {
+            for row in statsRows {
                 guard let parts = row["metadataParts"] as? [[String: Any]] else { continue }
                 for part in parts {
                     guard let text = part["text"] as? [String: Any],
                         let str = text["content"] as? String ?? extractText(text)
                     else { continue }
-                    if let date = parseRelativeDate(str) { return date }
+                    if let date = parseRelativeDate(str) { return (date, str) }
+                }
+            }
+            return nil
+        }()
+
+        let duration: TimeInterval? = {
+            guard let overlays = thumbVM?["overlays"] as? [[String: Any]] else { return nil }
+            for overlay in overlays {
+                if let badgeOverlay = overlay["thumbnailOverlayBadgeViewModel"] as? [String: Any],
+                    let badges = badgeOverlay["thumbnailBadges"] as? [[String: Any]]
+                {
+                    for badge in badges {
+                        if let badgeVM = badge["thumbnailBadgeViewModel"] as? [String: Any],
+                            let rawText = (badgeVM["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                            rawText.range(of: #"^\d{1,2}:\d{2}(:\d{2})?$"#, options: .regularExpression) != nil,
+                            let parsed = parseDuration(rawText)
+                        {
+                            return parsed
+                        }
+                    }
                 }
             }
             return nil
@@ -893,22 +942,27 @@ extension InnerTubeAPI {
         return Video(
             id: videoId, title: title, channelTitle: channelTitle, channelId: channelId,
             channelAvatarURL: lockupAvatarURL,
-            thumbnailURL: thumbURL, duration: nil,
+            thumbnailURL: thumbURL, duration: duration,
             viewCount: {
-                // BUG-011 fix: extract viewCount from contentMetadataViewModel metadataRows.
-                // Row index 1 (second row) often contains "N views" or compact count.
-                for row in metaRows.dropFirst() {
+                // BUG-011 fix: extract viewCount from contentMetadataViewModel statsRows.
+                for row in statsRows {
                     guard let parts = row["metadataParts"] as? [[String: Any]] else { continue }
                     for part in parts {
                         guard let text = part["text"] as? [String: Any],
                             let str = text["content"] as? String ?? extractText(text)
                         else { continue }
+                        if parseRelativeDate(str) != nil
+                            && str.range(of: #"(?i)\bviews?\b"#, options: .regularExpression) == nil
+                        {
+                            continue
+                        }
                         if let count = extractNumber(str) { return count }
                     }
                 }
                 return nil
             }(),
-            publishedAt: publishedAt,
+            publishedAt: publishedInfo?.date,
+            publishedTimeText: publishedInfo?.text,
             isLive: false, isShort: isShort, badges: []
         )
     }
