@@ -159,7 +159,7 @@ public final class MacGooglePlayerViewModel {
     @ObservationIgnored var nowPlayingArtworkTask: Task<Void, Never>?
     @ObservationIgnored nonisolated(unsafe) private var rateObservation: NSKeyValueObservation?
     @ObservationIgnored nonisolated(unsafe) private var timeControlObservation: NSKeyValueObservation?
-    @ObservationIgnored private var isStopped: Bool = false
+    @ObservationIgnored var isStopped: Bool = false
 
     // MARK: - Init
 
