@@ -299,8 +299,8 @@ public final class MacGooglePlayerViewModel {
         }
     }
 
-    /// Opens a directly playable stream URL in Google Chrome (if installed) or the default browser
-    /// (Safari) WITHOUT routing remote YouTube streams through `127.0.0.1`.
+    /// Opens the current video's YouTube watch page (with resume timestamp) in Google Chrome
+    /// (if installed) or the default browser, or opens the local file for offline downloads.
     @discardableResult
     public func openCurrentStreamInGoogleChrome() -> Bool {
         pause()
@@ -316,30 +316,15 @@ public final class MacGooglePlayerViewModel {
             return NSWorkspace.shared.open(localURL)
         }
 
-        // 2. Direct HTTPS progressive MP4 stream (`https://rr*.googlevideo.com/videoplayback?...`)
-        //    Works natively in both Google Chrome AND Safari with zero loopback proxy!
-        if let directURL = directBrowserStreamURL {
-            return Self.openURLPreferringGoogleChrome(directURL)
-        }
-
-        // 3. If user clicked before initial resolution finished, resolve direct progressive MP4 async
+        // 2. Online video: open the YouTube watch page at the current timestamp.
+        //    Raw googlevideo.com stream URLs render as a blank page in Safari.
         let vid = video.id
-        let api = self.api
         let resumeSec = max(0, Int(currentTime.rounded()))
-        Task { @MainActor in
-            if let fastURL = await Self.resolveDirectBrowserMP4URL(videoId: vid, api: api) {
-                self.directBrowserStreamURL = fastURL
-                _ = Self.openURLPreferringGoogleChrome(fastURL)
-            } else {
-                let watchStr = resumeSec > 2
-                    ? "https://www.youtube.com/watch?v=\(vid)&t=\(resumeSec)s"
-                    : "https://www.youtube.com/watch?v=\(vid)"
-                if let watchURL = URL(string: watchStr) {
-                    _ = Self.openURLPreferringGoogleChrome(watchURL)
-                }
-            }
-        }
-        return true
+        let watchStr = resumeSec > 2
+            ? "https://www.youtube.com/watch?v=\(vid)&t=\(resumeSec)s"
+            : "https://www.youtube.com/watch?v=\(vid)"
+        guard let watchURL = URL(string: watchStr) else { return false }
+        return Self.openURLPreferringGoogleChrome(watchURL)
     }
 
     public static func installedGoogleChromeAppURL() -> URL? {
