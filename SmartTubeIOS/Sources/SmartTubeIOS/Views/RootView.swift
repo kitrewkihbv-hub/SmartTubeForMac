@@ -423,102 +423,125 @@ struct MainSidebarView: View {
     }
 
     var body: some View {
-        NavigationSplitView(columnVisibility: $columnVisibility) {
-            modernSidebar
-                .navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 256)
-        } detail: {
-            detailColumn
-        }
-        .navigationTitle(store.settings.customHeaderTitle)
-        .onChange(of: store.settings.customHeaderTitle, initial: true) { _, newTitle in
-            Task { @MainActor in
-                for win in NSApplication.shared.windows where win.canBecomeMain {
-                    win.title = newTitle
+        appObservers(
+            playerSyncObservers(
+                windowObservers(
+                    NavigationSplitView(columnVisibility: $columnVisibility) {
+                        modernSidebar
+                            .navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 256)
+                    } detail: {
+                        detailColumn
+                    }
+                )
+            )
+        )
+    }
+
+    // The modifier chain is split the same way: three small layers instead of one expression.
+
+    private func windowObservers(_ root: some View) -> some View {
+        root
+            .navigationTitle(store.settings.customHeaderTitle)
+            .onChange(of: store.settings.customHeaderTitle, initial: true) { _, newTitle in
+                Task { @MainActor in applyWindowTitle(newTitle) }
+            }
+            .onChange(of: store.settings.macAppIconPreset, initial: true) { _, _ in
+                MacAppIconManager.shared.apply(settings: store.settings)
+            }
+            .onChange(of: store.settings.customAppIconMaskSquircle) { _, _ in
+                MacAppIconManager.shared.apply(settings: store.settings)
+            }
+            .onChange(of: store.settings.customAccentHex) { _, _ in
+                if store.settings.macAppIconPreset == .accentMatched {
+                    MacAppIconManager.shared.apply(settings: store.settings)
                 }
             }
-        }
-        .onChange(of: store.settings.macAppIconPreset, initial: true) { _, _ in
-            MacAppIconManager.shared.apply(settings: store.settings)
-        }
-        .onChange(of: store.settings.customAppIconMaskSquircle) { _, _ in
-            MacAppIconManager.shared.apply(settings: store.settings)
-        }
-        .onChange(of: store.settings.customAccentHex) { _, _ in
-            if store.settings.macAppIconPreset == .accentMatched {
-                MacAppIconManager.shared.apply(settings: store.settings)
+            .onChange(of: store.settings.accentColor) { _, _ in
+                if store.settings.macAppIconPreset == .accentMatched {
+                    MacAppIconManager.shared.apply(settings: store.settings)
+                }
             }
-        }
-        .onChange(of: store.settings.accentColor) { _, _ in
-            if store.settings.macAppIconPreset == .accentMatched {
-                MacAppIconManager.shared.apply(settings: store.settings)
+            .onChange(of: store.settings.useCustomAccentColor) { _, _ in
+                if store.settings.macAppIconPreset == .accentMatched {
+                    MacAppIconManager.shared.apply(settings: store.settings)
+                }
             }
-        }
-        .onChange(of: store.settings.useCustomAccentColor) { _, _ in
-            if store.settings.macAppIconPreset == .accentMatched {
-                MacAppIconManager.shared.apply(settings: store.settings)
+            .onChange(of: playerCoordinator.isFullWindowCinema) { _, active in
+                if active {
+                    savedColumnVisibility = columnVisibility
+                    columnVisibility = .detailOnly
+                } else {
+                    columnVisibility = savedColumnVisibility
+                }
             }
-        }
-        .onChange(of: playerCoordinator.isFullWindowCinema) { _, active in
-            if active {
-                savedColumnVisibility = columnVisibility
-                columnVisibility = .detailOnly
-            } else {
-                columnVisibility = savedColumnVisibility
+    }
+
+    private func playerSyncObservers(_ root: some View) -> some View {
+        root
+            .onChange(of: store.settings.useTOSPlayerOnMac) { _, _ in
+                playerCoordinator.syncSettings(store.settings)
             }
-        }
-        .onChange(of: store.settings.useTOSPlayerOnMac) { _, _ in
-            playerCoordinator.syncSettings(store.settings)
-        }
-        .onChange(of: store.settings.videoGravityMode) { _, _ in
-            playerCoordinator.syncSettings(store.settings)
-        }
-        .onChange(of: store.settings.macPiPMode) { _, _ in
-            playerCoordinator.syncSettings(store.settings)
-        }
-        .onChange(of: store.settings.preventDisplaySleepDuringPlayback) { _, _ in
-            playerCoordinator.syncSettings(store.settings)
-        }
-        .environment(searchVM)
-        .environment(playerCoordinator)
-        #if ENABLE_DOWNLOADS
-        .environment(DownloadStore.shared)
-        .onAppear {
-            let dlService = downloadService
-            playerCoordinator.onDownloadRequested = { video in
-                dlService.download(video: video)
+            .onChange(of: store.settings.videoGravityMode) { _, _ in
+                playerCoordinator.syncSettings(store.settings)
             }
-        }
-        #endif
-        .onChange(of: browseVM.deepLinkedVideo) { _, video in
-            guard let video else { return }
-            playerCoordinator.open(
-                video: video,
-                api: api,
-                settings: store.settings,
-                authToken: auth.accessToken,
-                sapisid: auth.sapisid
-            )
-            browseVM.deepLinkedVideo = nil
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .activeChannelDidChange)) { _ in
-            selectSidebarDestination(.home)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .navigateToSearch)) { _ in
-            selectSidebarDestination(.search)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .smartTubeOpenSearch)) { note in
-            guard let query = note.userInfo?["query"] as? String else { return }
-            searchVM.query = query
-            selectSidebarDestination(.search)
-            searchVM.search()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .smartTubeOpenSection)) { note in
-            guard let raw = note.userInfo?["section"] as? String else { return }
-            if raw == BrowseSection.SectionType.subscriptions.rawValue {
-                selectSidebarDestination(.subscriptions)
-            } else {
+            .onChange(of: store.settings.macPiPMode) { _, _ in
+                playerCoordinator.syncSettings(store.settings)
+            }
+            .onChange(of: store.settings.preventDisplaySleepDuringPlayback) { _, _ in
+                playerCoordinator.syncSettings(store.settings)
+            }
+    }
+
+    private func appObservers(_ root: some View) -> some View {
+        root
+            .environment(searchVM)
+            .environment(playerCoordinator)
+            #if ENABLE_DOWNLOADS
+            .environment(DownloadStore.shared)
+            .onAppear {
+                let dlService = downloadService
+                playerCoordinator.onDownloadRequested = { video in
+                    dlService.download(video: video)
+                }
+            }
+            #endif
+            .onChange(of: browseVM.deepLinkedVideo) { _, video in
+                guard let video else { return }
+                playerCoordinator.open(
+                    video: video,
+                    api: api,
+                    settings: store.settings,
+                    authToken: auth.accessToken,
+                    sapisid: auth.sapisid
+                )
+                browseVM.deepLinkedVideo = nil
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .activeChannelDidChange)) { _ in
                 selectSidebarDestination(.home)
             }
+            .onReceive(NotificationCenter.default.publisher(for: .navigateToSearch)) { _ in
+                selectSidebarDestination(.search)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .smartTubeOpenSearch)) { note in
+                guard let query = note.userInfo?["query"] as? String else { return }
+                searchVM.query = query
+                selectSidebarDestination(.search)
+                searchVM.search()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .smartTubeOpenSection)) { note in
+                guard let raw = note.userInfo?["section"] as? String else { return }
+                if raw == BrowseSection.SectionType.subscriptions.rawValue {
+                    selectSidebarDestination(.subscriptions)
+                } else {
+                    selectSidebarDestination(.home)
+                }
+            }
+    }
+
+    @MainActor
+    private func applyWindowTitle(_ title: String) {
+        for win in NSApplication.shared.windows where win.canBecomeMain {
+            win.title = title
         }
     }
 
