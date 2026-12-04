@@ -516,10 +516,6 @@ public final class MacPlayerCoordinator {
         applyCinemaWindowChrome(active: true)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [weak self] in
             guard let self, self.isFullWindowCinema else { return }
-            if let win = self.mainAppWindow(), !win.styleMask.contains(.fullScreen) {
-                self.enteredNativeFullScreen = true
-                win.toggleFullScreen(nil)
-            }
             self.webViewReattachToken &+= 1
         }
     }
@@ -528,12 +524,7 @@ public final class MacPlayerCoordinator {
         guard isFullWindowCinema else { return }
         isFullWindowCinema = false
         applyCinemaWindowChrome(active: false)
-        if enteredNativeFullScreen, let win = mainAppWindow(), win.styleMask.contains(.fullScreen) {
-            enteredNativeFullScreen = false
-            win.toggleFullScreen(nil)
-        } else {
-            enteredNativeFullScreen = false
-        }
+        enteredNativeFullScreen = false
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
             self?.webViewReattachToken &+= 1
         }
