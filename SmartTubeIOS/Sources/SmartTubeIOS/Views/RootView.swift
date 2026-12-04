@@ -427,88 +427,7 @@ struct MainSidebarView: View {
             modernSidebar
                 .navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 256)
         } detail: {
-            VStack(spacing: 0) {
-                if !playerCoordinator.isFullWindowCinema {
-                    MacTopSearchBarView(
-                        searchVM: searchVM,
-                        coordinator: playerCoordinator,
-                        selectedDestination: Binding(
-                            get: { selectedDestination },
-                            set: { selectSidebarDestination($0) }
-                        )
-                    )
-                }
-
-                GeometryReader { detailGeo in
-                    ZStack(alignment: .bottomTrailing) {
-                        Group {
-                            if playerCoordinator.presentation == .watchPage {
-                                watchPageView
-                            } else {
-                                destinationContainer(for: selectedDestination)
-                                    .environment(playerCoordinator)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(
-                            Group {
-                                if playerCoordinator.isFullWindowCinema {
-                                    Color.black
-                                } else if store.settings.hasActiveMacBackground {
-                                    MacAppBackgroundView(
-                                        preset: store.settings.macBackgroundPreset,
-                                        dimming: store.settings.macBackgroundDimming,
-                                        blur: store.settings.macBackgroundBlur,
-                                        imageToken: store.settings.macBackgroundImageToken
-                                    )
-                                } else {
-                                    store.settings.surfaceBackground(for: colorScheme) ?? Color.primary.opacity(0.05)
-                                }
-                            }
-                        )
-
-                        if playerCoordinator.presentation == .miniPlayer {
-                            let clamped = clampedMiniPlayerOffset(
-                                savedX: store.settings.miniPlayerOffsetX,
-                                savedY: store.settings.miniPlayerOffsetY,
-                                delta: miniPlayerDragDelta,
-                                in: detailGeo.size
-                            )
-                            let hasMoved = abs(store.settings.miniPlayerOffsetX) > 2
-                                || abs(store.settings.miniPlayerOffsetY) > 2
-                            MacMiniPlayerView(
-                                coordinator: playerCoordinator,
-                                isCustomPositioned: hasMoved,
-                                onDragChanged: { translation in
-                                    miniPlayerDragDelta = translation
-                                },
-                                onDragEnded: { translation in
-                                    let finalOffset = clampedMiniPlayerOffset(
-                                        savedX: store.settings.miniPlayerOffsetX,
-                                        savedY: store.settings.miniPlayerOffsetY,
-                                        delta: translation,
-                                        in: detailGeo.size
-                                    )
-                                    store.settings.miniPlayerOffsetX = Double(finalOffset.width)
-                                    store.settings.miniPlayerOffsetY = Double(finalOffset.height)
-                                    miniPlayerDragDelta = .zero
-                                },
-                                onResetPosition: {
-                                    withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
-                                        store.settings.miniPlayerOffsetX = 0
-                                        store.settings.miniPlayerOffsetY = 0
-                                        miniPlayerDragDelta = .zero
-                                    }
-                                }
-                            )
-                            .padding(20)
-                            .offset(x: clamped.width, y: clamped.height)
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
-                        }
-                    }
-                }
-            }
-            .ignoresSafeArea(playerCoordinator.isFullWindowCinema ? .all : [])
+            detailColumn
         }
         .navigationTitle(store.settings.customHeaderTitle)
         .onChange(of: store.settings.customHeaderTitle, initial: true) { _, newTitle in
@@ -600,6 +519,106 @@ struct MainSidebarView: View {
             } else {
                 selectSidebarDestination(.home)
             }
+        }
+    }
+
+    // `body` is split into separate properties: as one expression the type checker gave up
+    // ("unable to type-check this expression in reasonable time") once the background grew
+    // a third branch.
+
+    private var detailColumn: some View {
+        VStack(spacing: 0) {
+            if !playerCoordinator.isFullWindowCinema {
+                MacTopSearchBarView(
+                    searchVM: searchVM,
+                    coordinator: playerCoordinator,
+                    selectedDestination: Binding(
+                        get: { selectedDestination },
+                        set: { selectSidebarDestination($0) }
+                    )
+                )
+            }
+
+            GeometryReader { detailGeo in
+                ZStack(alignment: .bottomTrailing) {
+                    detailPage
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(pageBackground)
+
+                    if playerCoordinator.presentation == .miniPlayer {
+                        miniPlayer(in: detailGeo.size)
+                    }
+                }
+            }
+        }
+        .ignoresSafeArea(playerCoordinator.isFullWindowCinema ? .all : [])
+    }
+
+    @ViewBuilder
+    private var detailPage: some View {
+        if playerCoordinator.presentation == .watchPage {
+            watchPageView
+        } else {
+            destinationContainer(for: selectedDestination)
+                .environment(playerCoordinator)
+        }
+    }
+
+    @ViewBuilder
+    private var pageBackground: some View {
+        if playerCoordinator.isFullWindowCinema {
+            Color.black
+        } else if store.settings.hasActiveMacBackground {
+            MacAppBackgroundView(
+                preset: store.settings.macBackgroundPreset,
+                dimming: store.settings.macBackgroundDimming,
+                blur: store.settings.macBackgroundBlur,
+                imageToken: store.settings.macBackgroundImageToken
+            )
+        } else {
+            store.settings.surfaceBackground(for: colorScheme) ?? Color.primary.opacity(0.05)
+        }
+    }
+
+    @ViewBuilder
+    private func miniPlayer(in detailSize: CGSize) -> some View {
+        if playerCoordinator.presentation == .miniPlayer {
+            let clamped = clampedMiniPlayerOffset(
+                savedX: store.settings.miniPlayerOffsetX,
+                savedY: store.settings.miniPlayerOffsetY,
+                delta: miniPlayerDragDelta,
+                in: detailSize
+            )
+            let hasMoved = abs(store.settings.miniPlayerOffsetX) > 2
+                || abs(store.settings.miniPlayerOffsetY) > 2
+            MacMiniPlayerView(
+                coordinator: playerCoordinator,
+                isCustomPositioned: hasMoved,
+                onDragChanged: { translation in
+                    miniPlayerDragDelta = translation
+                },
+                onDragEnded: { translation in
+                    let finalOffset = clampedMiniPlayerOffset(
+                        savedX: store.settings.miniPlayerOffsetX,
+                        savedY: store.settings.miniPlayerOffsetY,
+                        delta: translation,
+                        in: detailSize
+                    )
+                    store.settings.miniPlayerOffsetX = Double(finalOffset.width)
+                    store.settings.miniPlayerOffsetY = Double(finalOffset.height)
+                    miniPlayerDragDelta = .zero
+                },
+                onResetPosition: {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                        store.settings.miniPlayerOffsetX = 0
+                        store.settings.miniPlayerOffsetY = 0
+                        miniPlayerDragDelta = .zero
+                    }
+                }
+            )
+            .padding(20)
+            .offset(x: clamped.width, y: clamped.height)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
         }
     }
 

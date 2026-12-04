@@ -90,7 +90,7 @@ public final class MacNowPlayingManager {
         center.previousTrackCommand.addTarget { [weak self] _ in
             Task { @MainActor [weak self] in
                 if let coord = self?.coordinator {
-                    if coord.currentPlaybackTime > 4 || !coord.canGoBack {
+                    if coord.currentPlaybackTime > 4 || !coord.hasPreviousVideo {
                         coord.seek(to: 0)
                     } else {
                         coord.playPrevious()
