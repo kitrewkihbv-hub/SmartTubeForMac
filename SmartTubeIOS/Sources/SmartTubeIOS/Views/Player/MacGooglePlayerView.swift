@@ -389,7 +389,7 @@ struct MacGooglePlayerView: View {
                     GoogleMenuRowButton(
                         icon: "slider.horizontal.3",
                         title: "Quality",
-                        trailingText: vm.selectedQuality?.label ?? "Auto",
+                        trailingText: vm.qualityLabel,
                         showChevron: true
                     ) {
                         popupPage = .quality

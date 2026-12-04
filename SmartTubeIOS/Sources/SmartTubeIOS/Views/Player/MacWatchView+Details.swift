@@ -104,7 +104,7 @@ extension MacWatchView {
             if !coordinator.isUsingTOSPlayer, let googleVM = coordinator.googleVM {
                 Section("Google Player Options") {
                     if !googleVM.qualityOptions.isEmpty {
-                        Menu("Quality (\(googleVM.selectedQuality?.label ?? "Auto"))") {
+                        Menu("Quality (\(googleVM.qualityLabel))") {
                             ForEach(googleVM.qualityOptions) { opt in
                                 Button {
                                     googleVM.selectQuality(opt)

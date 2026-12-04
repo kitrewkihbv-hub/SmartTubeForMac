@@ -106,6 +106,12 @@ public final class MacGooglePlayerViewModel {
 
     public private(set) var qualityOptions: [StreamQualityOption] = []
     public private(set) var selectedQuality: StreamQualityOption?
+    /// Height (px) AVPlayer is really decoding right now, from `currentItem.presentationSize`.
+    /// `nil` until the item is ready. Stream picks are applied as caps, so this can sit below
+    /// `selectedQuality.height` (e.g. 180p while ramping toward 1080p); `qualityLabel` shows
+    /// it so the label never claims a resolution the stream isn't delivering. Kept current by
+    /// `refreshActualVideoHeight()` on every 0.25 s tick.
+    public private(set) var actualVideoHeight: Int? = nil
 
     /// Direct HTTPS progressive MP4 stream URL (`https://rr*.googlevideo.com/videoplayback?...`)
     /// resolved from Android / AndroidVR / Web clients for instant playback in external browsers
@@ -426,6 +432,34 @@ public final class MacGooglePlayerViewModel {
         }
     }
 
+    // MARK: - Actual resolution
+
+    /// One property read — cheap enough for every tick. Assigns only on change so the quality
+    /// label is not re-rendered by every tick.
+    func refreshActualVideoHeight() {
+        let pixels = player.currentItem?.presentationSize.height ?? 0
+        let height = pixels > 0 ? Int(pixels) : nil
+        if height != actualVideoHeight { actualVideoHeight = height }
+    }
+
+    /// Label for the quality rows: the requested tier, plus the height actually playing when
+    /// it differs — `Auto · 720p`, `1080p HD` (pick reached) or `1080p HD (now 180p)` (not yet).
+    public var qualityLabel: String {
+        Self.formattedQualityLabel(
+            requested: selectedQuality?.label ?? "Auto",
+            selectedHeight: selectedQuality?.height,
+            actualHeight: actualVideoHeight
+        )
+    }
+
+    /// Pure formatter behind `qualityLabel`, so the rules are unit-testable.
+    public static func formattedQualityLabel(requested: String, selectedHeight: Int?, actualHeight: Int?) -> String {
+        guard let actual = actualHeight, actual > 0 else { return requested }
+        if requested == "Auto" { return "Auto · \(actual)p" }
+        if selectedHeight == actual { return requested }
+        return "\(requested) (now \(actual)p)"
+    }
+
     // MARK: - Observer Wiring
 
     private func setupPlayerObservers() {
@@ -450,6 +484,7 @@ public final class MacGooglePlayerViewModel {
                         }
                     }
                 }
+                self.refreshActualVideoHeight()
             }
         }
 
@@ -837,6 +872,7 @@ public final class MacGooglePlayerViewModel {
         item.preferredForwardBufferDuration = 1.0
 
         attachItemEndObserver(to: item)
+        actualVideoHeight = nil
         player.replaceCurrentItem(with: item)
         player.volume = volume
         player.isMuted = isMuted
