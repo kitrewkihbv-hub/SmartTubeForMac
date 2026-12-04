@@ -455,7 +455,7 @@ struct MacGooglePlayerView: View {
             }
         }
         .padding(.vertical, 6)
-        .frame(width: 248)
+        .frame(width: 296)
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .fill(Color.white)
@@ -631,6 +631,7 @@ private struct GoogleMenuRowButton: View {
                         .font(.system(size: 12.5))
                         .foregroundStyle(Color(red: 0.37, green: 0.39, blue: 0.41))
                         .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
 
                 if showChevron {
