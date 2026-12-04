@@ -2,6 +2,7 @@
 import AppKit
 import AVFoundation
 import Foundation
+import MediaPlayer
 import Observation
 import SmartTubeIOSCore
 import WebKit
@@ -153,6 +154,9 @@ public final class MacGooglePlayerViewModel {
     @ObservationIgnored nonisolated(unsafe) private var metadataTask: Task<Void, Never>?
     @ObservationIgnored nonisolated(unsafe) private var endObserverTask: Task<Void, Never>?
     @ObservationIgnored nonisolated(unsafe) private var timeObserverToken: Any?
+    @ObservationIgnored var nowPlayingArtwork: MPMediaItemArtwork?
+    @ObservationIgnored var nowPlayingArtworkVideoId: String?
+    @ObservationIgnored var nowPlayingArtworkTask: Task<Void, Never>?
     @ObservationIgnored nonisolated(unsafe) private var rateObservation: NSKeyValueObservation?
     @ObservationIgnored nonisolated(unsafe) private var timeControlObservation: NSKeyValueObservation?
     @ObservationIgnored private var isStopped: Bool = false
@@ -405,6 +409,7 @@ public final class MacGooglePlayerViewModel {
         player.pause()
         player.replaceCurrentItem(with: nil)
         activeProxyLoader = nil
+        clearNowPlaying()
     }
 
     private func saveProgressSnapshot() {
@@ -470,6 +475,7 @@ public final class MacGooglePlayerViewModel {
                     }
                 }
                 self.refreshActualVideoHeight()
+                self.publishNowPlaying()
             }
         }
 
@@ -478,6 +484,7 @@ public final class MacGooglePlayerViewModel {
             Task { @MainActor [weak self] in
                 guard let self, !self.isStopped else { return }
                 self.isPlaying = currentRate > 0
+                self.publishNowPlaying()
             }
         }
 
