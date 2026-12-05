@@ -1,6 +1,7 @@
 #if os(macOS)
 import AppKit
 import Foundation
+import IOKit.pwr_mgt
 import MediaPlayer
 import SmartTubeIOSCore
 
@@ -17,6 +18,8 @@ public final class MacNowPlayingManager {
     private var commandsInstalled = false
     /// Holds a display-sleep activity assertion while `isActivelyPlaying && preventDisplaySleepDuringPlayback`.
     private var displaySleepActivity: NSObjectProtocol?
+    private var displaySleepAssertionID: IOPMAssertionID = 0
+    private var hasDisplaySleepAssertion: Bool = false
 
     private init() {}
 
@@ -31,14 +34,36 @@ public final class MacNowPlayingManager {
     public func refreshDisplaySleepActivity() {
         guard let coordinator else { return }
         let shouldHold = coordinator.preventDisplaySleepDuringPlayback && coordinator.isActivelyPlaying
-        if shouldHold, displaySleepActivity == nil {
-            displaySleepActivity = ProcessInfo.processInfo.beginActivity(
-                options: [.idleDisplaySleepDisabled, .userInitiated],
-                reason: "SmartTube video playback"
-            )
-        } else if !shouldHold, let activity = displaySleepActivity {
-            ProcessInfo.processInfo.endActivity(activity)
-            displaySleepActivity = nil
+        if shouldHold {
+            if displaySleepActivity == nil {
+                displaySleepActivity = ProcessInfo.processInfo.beginActivity(
+                    options: [.idleDisplaySleepDisabled, .userInitiated],
+                    reason: "SmartTube video playback"
+                )
+            }
+            if !hasDisplaySleepAssertion {
+                var assertionID: IOPMAssertionID = 0
+                let result = IOPMAssertionCreateWithName(
+                    kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString,
+                    IOPMAssertionLevel(kIOPMAssertionLevelOn),
+                    "SmartTube video playback" as CFString,
+                    &assertionID
+                )
+                if result == kIOReturnSuccess {
+                    displaySleepAssertionID = assertionID
+                    hasDisplaySleepAssertion = true
+                }
+            }
+        } else {
+            if let activity = displaySleepActivity {
+                ProcessInfo.processInfo.endActivity(activity)
+                displaySleepActivity = nil
+            }
+            if hasDisplaySleepAssertion {
+                IOPMAssertionRelease(displaySleepAssertionID)
+                displaySleepAssertionID = 0
+                hasDisplaySleepAssertion = false
+            }
         }
     }
 
