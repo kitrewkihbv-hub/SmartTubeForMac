@@ -338,8 +338,7 @@ extension InnerTubeAPI {
         body["query"] = query
         body["params"] = "EgIQAg%3D%3D"
         let data = try await post(endpoint: "search", body: body)
-        let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
-        return parseChannelRenderers(from: json).sorted {
+        return parseChannelRenderers(from: data).sorted {
             let lhs = Self.subscriberPopularity($0.subscriberCount)
             let rhs = Self.subscriberPopularity($1.subscriberCount)
             return lhs == rhs ? $0.title.localizedStandardCompare($1.title) == .orderedAscending : lhs > rhs
