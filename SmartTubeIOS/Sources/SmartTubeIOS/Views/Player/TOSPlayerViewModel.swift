@@ -1124,7 +1124,7 @@ final class TOSPlayerViewModel: NSObject {
 
             // Route programmatic fullscreen requests through the same native
             // layout path as the button; do not enter WebKit element fullscreen.
-            \(Self.nativeFullscreenBridgeJS)
+            \(TOSPlayerViewModel.nativeFullscreenBridgeJS)
 
             // Bridge YouTube's built-in fullscreen button, video double-click, and 'F' shortcut
             // to native macOS edge-to-edge Fullscreen.
