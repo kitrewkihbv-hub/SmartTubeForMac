@@ -211,7 +211,7 @@ private struct PiPWindowResizeCorner: NSViewRepresentable {
             let newH = max(win.minSize.height, min(win.maxSize.height, startFrame.height - dy))
             let newOriginY = startFrame.maxY - newH
             let updated = NSRect(x: startFrame.origin.x, y: newOriginY, width: newW, height: newH)
-            win.setFrame(updated, display: true)
+            win.setFrame(updated, display: false)
         }
     }
 }
