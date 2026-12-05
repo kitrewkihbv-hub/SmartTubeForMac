@@ -83,7 +83,13 @@ public final class MacGooglePlayerViewModel {
     public let video: Video
     let comments: CommentsController
 
-    public private(set) var isPlaying: Bool = false
+    public private(set) var isPlaying: Bool = false {
+        didSet {
+            if oldValue != isPlaying {
+                MacNowPlayingManager.shared.refreshDisplaySleepActivity()
+            }
+        }
+    }
     public private(set) var isLoading: Bool = true
     public private(set) var currentTime: Double = 0
     public private(set) var duration: Double = 0

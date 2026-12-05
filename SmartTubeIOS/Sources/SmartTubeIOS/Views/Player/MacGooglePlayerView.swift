@@ -397,12 +397,41 @@ struct MacGooglePlayerView: View {
     }
 
     private func revealedSubtitleText(for cue: CaptionCue) -> String {
-        let words = cue.text.split(separator: " ", omittingEmptySubsequences: true)
-        let duration = max(cue.endTime - cue.startTime, 0.25)
-        let elapsed = max(0, vm.currentTime - cue.startTime)
-        let progress = min(1.0, elapsed / (duration * 0.85))
-        let visibleCount = max(1, Int(ceil(Double(words.count) * progress)))
-        return words.prefix(visibleCount).joined(separator: " ")
+        let rawText: String
+        if !cue.segments.isEmpty {
+            let elapsed = max(0, vm.currentTime - cue.startTime)
+            let visible = cue.segments.filter { $0.offset <= elapsed }.map(\.text).joined()
+            let trimmed = visible.trimmingCharacters(in: .whitespacesAndNewlines)
+            rawText = trimmed.isEmpty ? (cue.segments.first?.text ?? cue.text) : trimmed
+        } else {
+            let words = cue.text.split(separator: " ", omittingEmptySubsequences: true)
+            let duration = max(cue.endTime - cue.startTime, 0.25)
+            let elapsed = max(0, vm.currentTime - cue.startTime)
+            let progress = min(1.0, elapsed / (duration * 0.85))
+            let visibleCount = max(1, Int(ceil(Double(words.count) * progress)))
+            rawText = words.prefix(visibleCount).joined(separator: " ")
+        }
+
+        // Wrap into lines and keep only the last 2 lines (YouTube roll-up)
+        let maxLineChars = isFullscreen ? 54 : 42
+        let words = rawText.replacingOccurrences(of: "\n", with: " ")
+            .split(separator: " ", omittingEmptySubsequences: true)
+        var lines: [String] = []
+        var currentLine = ""
+        for word in words {
+            if currentLine.isEmpty {
+                currentLine = String(word)
+            } else if currentLine.count + 1 + word.count <= maxLineChars {
+                currentLine += " " + word
+            } else {
+                lines.append(currentLine)
+                currentLine = String(word)
+            }
+        }
+        if !currentLine.isEmpty {
+            lines.append(currentLine)
+        }
+        return lines.suffix(2).joined(separator: "\n")
     }
 
     private var subtitleFontSize: CGFloat {
@@ -440,7 +469,7 @@ struct MacGooglePlayerView: View {
                     .foregroundStyle(subtitleColor)
                     .shadow(color: .black.opacity(0.95), radius: 1.5, x: 0, y: 1)
                     .multilineTextAlignment(.center)
-                    .lineLimit(3)
+                    .lineLimit(2)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 4)
                     .background(
