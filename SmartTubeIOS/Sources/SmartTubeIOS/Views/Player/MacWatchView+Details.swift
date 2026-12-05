@@ -77,7 +77,9 @@ extension MacWatchView {
         Menu {
             Section("Built-In Player Engine") {
                 Button {
-                    store.settings.useTOSPlayerOnMac = true
+                    if store.settings.saveSelectedPlayerEngine {
+                        store.settings.useTOSPlayerOnMac = true
+                    }
                     coordinator.switchEngine(useTOS: true)
                     flashBanner("Switched to IFrame Player")
                 } label: {
@@ -89,7 +91,9 @@ extension MacWatchView {
                 }
 
                 Button {
-                    store.settings.useTOSPlayerOnMac = false
+                    if store.settings.saveSelectedPlayerEngine {
+                        store.settings.useTOSPlayerOnMac = false
+                    }
                     coordinator.switchEngine(useTOS: false)
                     flashBanner("Switched to Google Player (Direct — Ad-Free)")
                 } label: {
@@ -99,6 +103,9 @@ extension MacWatchView {
                         Label("Google Player (Direct — Ad-Free)", systemImage: "play.rectangle.fill")
                     }
                 }
+
+                Toggle("Save Selected", isOn: $store.settings.saveSelectedPlayerEngine)
+                Toggle("Use Next One if Buffers", isOn: $store.settings.switchPlayerOnBufferTimeout)
             }
 
             if !coordinator.isUsingTOSPlayer, let googleVM = coordinator.googleVM {

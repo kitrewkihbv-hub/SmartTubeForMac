@@ -176,6 +176,8 @@ public struct AppSettings: Codable {
     /// instead of the AVPlayer-based pipeline. Ads will play. Quality control is unavailable.
     /// Opt-in experiment — has no effect on tvOS.
     public var useTOSPlayerOnMac: Bool
+    public var saveSelectedPlayerEngine: Bool
+    public var switchPlayerOnBufferTimeout: Bool
 
     // MARK: Morphe Appearance & Customization
     /// When `true`, `customAccentHex` overrides the preset `accentColor`.
@@ -496,6 +498,8 @@ public struct AppSettings: Codable {
         #else
         useTOSPlayerOnMac = false
         #endif
+        saveSelectedPlayerEngine = false
+        switchPlayerOnBufferTimeout = true
         useCustomAccentColor = false
         customAccentHex = "#FF2D55"
         surfaceStyle = .defaultSurface
@@ -607,6 +611,8 @@ extension AppSettings {
         case preferH264
         case iCloudSyncEnabled
         case useTOSPlayerOnMac
+        case saveSelectedPlayerEngine
+        case switchPlayerOnBufferTimeout
         case useCustomAccentColor
         case customAccentHex
         case surfaceStyle
@@ -712,6 +718,8 @@ extension AppSettings {
         preferH264 = c.safeDecode(Bool.self, forKey: .preferH264, default: d.preferH264)
         iCloudSyncEnabled = c.safeDecode(Bool.self, forKey: .iCloudSyncEnabled, default: d.iCloudSyncEnabled)
         useTOSPlayerOnMac = c.safeDecode(Bool.self, forKey: .useTOSPlayerOnMac, default: d.useTOSPlayerOnMac)
+        saveSelectedPlayerEngine = c.safeDecode(Bool.self, forKey: .saveSelectedPlayerEngine, default: d.saveSelectedPlayerEngine)
+        switchPlayerOnBufferTimeout = c.safeDecode(Bool.self, forKey: .switchPlayerOnBufferTimeout, default: d.switchPlayerOnBufferTimeout)
         useCustomAccentColor = c.safeDecode(
             Bool.self, forKey: .useCustomAccentColor, default: d.useCustomAccentColor)
         customAccentHex = c.safeDecode(String.self, forKey: .customAccentHex, default: d.customAccentHex)

@@ -70,6 +70,7 @@ public final class MacPlayerCoordinator {
     @ObservationIgnored nonisolated(unsafe) private var windowObservers: [NSObjectProtocol] = []
 
     public init() {
+        MacNowPlayingManager.shared.bind(to: self)
         let exitNote = NotificationCenter.default.addObserver(
             forName: Notification.Name("com.smarttube.macExitFullscreen"),
             object: nil,
@@ -937,7 +938,11 @@ public final class MacPlayerCoordinator {
                 }
             }
             vm.onUnplayableFallbackToTOS = { [weak self] in
-                guard let self, !self.isUsingTOSPlayer, self.currentVideo?.localFileURL == nil else { return }
+                guard let self,
+                      !self.isUsingTOSPlayer,
+                      self.currentVideo?.localFileURL == nil,
+                      self.lastSettings.switchPlayerOnBufferTimeout
+                else { return }
                 self.switchEngine(useTOS: true)
             }
             googleVM = vm
