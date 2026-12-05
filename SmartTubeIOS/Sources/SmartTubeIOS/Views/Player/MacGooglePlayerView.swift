@@ -24,6 +24,7 @@ struct MacGooglePlayerView: View {
         case speed
         case quality
         case subtitles
+        case subtitleStyle
     }
 
     @State private var showControls: Bool = true
@@ -110,15 +111,35 @@ struct MacGooglePlayerView: View {
 
             // 3b. Subtitles / Closed Captions Overlay
             if let cueText = vm.captionsManager.currentCaptionCue?.text, !cueText.isEmpty {
+                let baseSize: CGFloat = switch vm.settings.subtitleFontSize {
+                case "Small": isFullscreen ? 16 : 13
+                case "Large": isFullscreen ? 26 : 19
+                case "XL": isFullscreen ? 32 : 23
+                default: isFullscreen ? 21 : 15
+                }
+                let textColor: Color = switch vm.settings.subtitleTextColor {
+                case "Yellow": .yellow
+                case "Cyan": .cyan
+                default: .white
+                }
+                let bgOpacity: Double = switch vm.settings.subtitleBackgroundStyle {
+                case "None": 0.0
+                case "Translucent": 0.45
+                default: 0.78
+                }
                 VStack {
                     Spacer()
                     Text(cueText)
-                        .font(.system(size: isFullscreen ? 20 : 15, weight: .medium))
-                        .foregroundStyle(.white)
+                        .font(.system(size: baseSize, weight: .semibold))
+                        .foregroundStyle(textColor)
+                        .shadow(color: .black.opacity(0.9), radius: 2, x: 0, y: 1)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 6)
-                        .background(.black.opacity(0.76), in: RoundedRectangle(cornerRadius: 6))
+                        .background(
+                            Color.black.opacity(bgOpacity),
+                            in: RoundedRectangle(cornerRadius: 6)
+                        )
                         .padding(.horizontal, 32)
                         .padding(.bottom, controlsVisible ? 74 : 24)
                 }
@@ -497,6 +518,15 @@ struct MacGooglePlayerView: View {
                     popupPage = .main
                 }
                 Divider().background(Color.black.opacity(0.08))
+                GoogleMenuRowButton(
+                    icon: "textformat.size",
+                    title: "Customize Style",
+                    trailingText: vm.settings.subtitleFontSize,
+                    showChevron: true
+                ) {
+                    popupPage = .subtitleStyle
+                }
+                Divider().background(Color.black.opacity(0.08))
                 GoogleMenuCheckRow(
                     title: "Off",
                     isSelected: vm.captionsManager.selectedCaption == nil
@@ -511,6 +541,38 @@ struct MacGooglePlayerView: View {
                     ) {
                         vm.captionsManager.selectCaption(track, currentTime: vm.currentTime)
                         popupPage = .none
+                    }
+                }
+
+            case .subtitleStyle:
+                GoogleMenuBackHeader(title: "Subtitle Style") {
+                    popupPage = .subtitles
+                }
+                Divider().background(Color.black.opacity(0.08))
+                ForEach(["Small", "Medium", "Large", "XL"], id: \.self) { size in
+                    GoogleMenuCheckRow(
+                        title: "Size: \(size)",
+                        isSelected: vm.settings.subtitleFontSize == size
+                    ) {
+                        vm.settings.subtitleFontSize = size
+                    }
+                }
+                Divider().background(Color.black.opacity(0.08))
+                ForEach(["Dark", "Translucent", "None"], id: \.self) { bg in
+                    GoogleMenuCheckRow(
+                        title: "Background: \(bg)",
+                        isSelected: vm.settings.subtitleBackgroundStyle == bg
+                    ) {
+                        vm.settings.subtitleBackgroundStyle = bg
+                    }
+                }
+                Divider().background(Color.black.opacity(0.08))
+                ForEach(["White", "Yellow", "Cyan"], id: \.self) { color in
+                    GoogleMenuCheckRow(
+                        title: "Color: \(color)",
+                        isSelected: vm.settings.subtitleTextColor == color
+                    ) {
+                        vm.settings.subtitleTextColor = color
                     }
                 }
 

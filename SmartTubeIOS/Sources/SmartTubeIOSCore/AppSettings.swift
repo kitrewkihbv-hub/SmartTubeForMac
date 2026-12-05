@@ -500,6 +500,9 @@ public struct AppSettings: Codable {
         #endif
         saveSelectedPlayerEngine = false
         switchPlayerOnBufferTimeout = true
+        subtitleFontSize = "Medium"
+        subtitleBackgroundStyle = "Dark"
+        subtitleTextColor = "White"
         useCustomAccentColor = false
         customAccentHex = "#FF2D55"
         surfaceStyle = .defaultSurface
@@ -720,6 +723,9 @@ extension AppSettings {
         useTOSPlayerOnMac = c.safeDecode(Bool.self, forKey: .useTOSPlayerOnMac, default: d.useTOSPlayerOnMac)
         saveSelectedPlayerEngine = c.safeDecode(Bool.self, forKey: .saveSelectedPlayerEngine, default: d.saveSelectedPlayerEngine)
         switchPlayerOnBufferTimeout = c.safeDecode(Bool.self, forKey: .switchPlayerOnBufferTimeout, default: d.switchPlayerOnBufferTimeout)
+        subtitleFontSize = c.safeDecode(String.self, forKey: .subtitleFontSize, default: d.subtitleFontSize)
+        subtitleBackgroundStyle = c.safeDecode(String.self, forKey: .subtitleBackgroundStyle, default: d.subtitleBackgroundStyle)
+        subtitleTextColor = c.safeDecode(String.self, forKey: .subtitleTextColor, default: d.subtitleTextColor)
         useCustomAccentColor = c.safeDecode(
             Bool.self, forKey: .useCustomAccentColor, default: d.useCustomAccentColor)
         customAccentHex = c.safeDecode(String.self, forKey: .customAccentHex, default: d.customAccentHex)
