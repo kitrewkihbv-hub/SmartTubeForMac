@@ -111,6 +111,13 @@ public final class MacGooglePlayerViewModel {
     }
     public private(set) var errorMessage: String?
 
+    /// Terminal fallback failure, surfaced instead of cycling back to a blocked embed.
+    func reportPlaybackBlocked() {
+        isLoading = false
+        errorMessage = "YouTube blocked embedded playback and the direct player could not load this video. Try opening it in your browser, or try again later."
+    }
+
+
     public private(set) var qualityOptions: [StreamQualityOption] = []
     public private(set) var selectedQuality: StreamQualityOption?
     /// Height (px) AVPlayer is really decoding right now, from `currentItem.presentationSize`.

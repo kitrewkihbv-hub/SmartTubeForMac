@@ -55,6 +55,9 @@ public final class MacPlayerCoordinator {
     /// Callback wired by RootView / WatchView to trigger an offline download of the active video.
     public var onDownloadRequested: ((Video) -> Void)?
 
+    // Per playback session: never automatically return to a failed embed.
+    private var failedEmbed = false
+
     private var detailsTask: Task<Void, Never>?
     private var pipController: MacPiPWindowController?
     @ObservationIgnored private var avSystemPiPController: AVPictureInPictureController?
@@ -314,6 +317,7 @@ public final class MacPlayerCoordinator {
 
         tearDownEngines()
 
+        failedEmbed = false
         currentVideo = effectiveVideo
         watchDetails = nil
         returnDislikes = nil
@@ -475,6 +479,7 @@ public final class MacPlayerCoordinator {
     /// Triggered when the TOS IFrame hits a fatal embed error (101/150/153).
     public func fallbackToStandardEngineIfNeeded() {
         guard isUsingTOSPlayer else { return }
+        failedEmbed = true
         switchEngine(useTOS: false)
     }
 
@@ -943,6 +948,10 @@ public final class MacPlayerCoordinator {
                       self.currentVideo?.localFileURL == nil,
                       self.lastSettings.switchPlayerOnBufferTimeout
                 else { return }
+                guard !self.failedEmbed else {
+                    self.googleVM?.reportPlaybackBlocked()
+                    return
+                }
                 self.switchEngine(useTOS: true)
             }
             vm.onPreviousVideo = { [weak self] in

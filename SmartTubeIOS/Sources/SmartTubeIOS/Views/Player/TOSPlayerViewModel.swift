@@ -961,35 +961,31 @@ final class TOSPlayerViewModel: NSObject {
             // instead of loading the video. MutationObserver is used so the check runs
             // asynchronously on DOM changes, not inside the pollVideo hot-path.
             var _errorReported = false;
-            function checkErrorOverlay(node) {
-                if (_errorReported || node.nodeType !== 1) return;
-                var errEl = null;
-                if (node.classList && node.classList.contains('ytp-error')) {
-                    errEl = node;
-                } else if (node.querySelector && node.querySelector('.ytp-error')) {
-                    errEl = node.querySelector('.ytp-error');
-                } else if (node.closest) {
-                    // Content filled into an overlay that was already in the DOM (#158).
-                    errEl = node.closest('.ytp-error');
-                }
-                if (!errEl) return;
-                _errorReported = true;
-                // Let the overlay finish filling in before reading its text.
-                setTimeout(function() {
-                    var txt = (errEl.textContent || '').trim();
+            function checkErrorOverlay() {
+                if (_errorReported) return;
+                // Desktop and TV embeds use different error containers. Scan their
+                // current text, not just added elements: YouTube also updates text
+                // nodes in place, or inserts the container before its message.
+                var overlays = document.querySelectorAll(
+                    '.ytp-error, .ytp-error-content-wrap, .yt-player-error-message-renderer, ytd-player-error-message-renderer'
+                );
+                for (var i = 0; i < overlays.length; i++) {
+                    var el = overlays[i];
+                    if (!el.getClientRects().length) continue;
+                    var txt = (el.textContent || '').trim();
+                    if (!txt) continue;
+                    var botCheck = /sign\\s*in|not a bot|confirm you[’']?re/i.test(txt);
                     var m = txt.match(/Error\\s+(\\d+)/i);
-                    // -2 = sign-in / bot check (#158), handled as signInRequired natively.
-                    var code = m ? parseInt(m[1], 10) : (/sign in|not a bot/i.test(txt) ? -2 : 153);
-                    postMsg({type: 'error', code: code, text: txt.substring(0, 200)});
-                }, 300);
-            }
-            var _observer = new MutationObserver(function(mutations) {
-                for (var i = 0; i < mutations.length; i++) {
-                    var added = mutations[i].addedNodes;
-                    for (var j = 0; j < added.length; j++) { checkErrorOverlay(added[j]); }
+                    // An empty/placeholder error container is not itself an error.
+                    if (!botCheck && !m && !/unavailable|occurred|configuration error/i.test(txt)) continue;
+                    _errorReported = true;
+                    postMsg({type: 'error', code: botCheck ? -2 : (m ? parseInt(m[1], 10) : 153), text: txt.substring(0, 200)});
+                    return;
                 }
-            });
-            _observer.observe(document.documentElement, {childList: true, subtree: true});
+            }
+            var _observer = new MutationObserver(function() { checkErrorOverlay(); });
+            _observer.observe(document.documentElement, {childList: true, characterData: true, attributes: true, attributeFilter: ['class', 'style', 'hidden'], subtree: true});
+            checkErrorOverlay();
 
             function pollVideo() {
                 var video = document.querySelector('video');
