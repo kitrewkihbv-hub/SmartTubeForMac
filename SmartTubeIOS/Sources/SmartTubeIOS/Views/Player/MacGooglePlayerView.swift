@@ -396,44 +396,55 @@ struct MacGooglePlayerView: View {
         .frame(height: 16)
     }
 
+    private func revealedSubtitleText(for cue: CaptionCue) -> String {
+        let words = cue.text.split(separator: " ", omittingEmptySubsequences: true)
+        let duration = max(cue.endTime - cue.startTime, 0.25)
+        let elapsed = max(0, vm.currentTime - cue.startTime)
+        let progress = min(1.0, elapsed / (duration * 0.85))
+        let visibleCount = max(1, Int(ceil(Double(words.count) * progress)))
+        return words.prefix(visibleCount).joined(separator: " ")
+    }
+
+    private var subtitleFontSize: CGFloat {
+        switch vm.settings.subtitleFontSize {
+        case "Small": return isFullscreen ? 16 : 13
+        case "Large": return isFullscreen ? 26 : 19
+        case "XL": return isFullscreen ? 32 : 23
+        default: return isFullscreen ? 21 : 15
+        }
+    }
+
+    private var subtitleColor: Color {
+        switch vm.settings.subtitleTextColor {
+        case "Yellow": return .yellow
+        case "Cyan": return .cyan
+        default: return .white
+        }
+    }
+
+    private var subtitleBgOpacity: Double {
+        switch vm.settings.subtitleBackgroundStyle {
+        case "None": return 0.0
+        case "Translucent": return 0.45
+        default: return 0.78
+        }
+    }
+
     @ViewBuilder
     private var googleSubtitleOverlay: some View {
         if let cue = vm.captionsManager.currentCaptionCue, !cue.text.isEmpty {
-            let words = cue.text.split(separator: " ", omittingEmptySubsequences: true)
-            let duration = max(cue.endTime - cue.startTime, 0.25)
-            let elapsed = max(0, vm.currentTime - cue.startTime)
-            let progress = min(1.0, elapsed / (duration * 0.85))
-            let visibleCount = max(1, Int(ceil(Double(words.count) * progress)))
-            let displayedText = words.prefix(visibleCount).joined(separator: " ")
-
-            let baseSize: CGFloat = switch vm.settings.subtitleFontSize {
-            case "Small": isFullscreen ? 16 : 13
-            case "Large": isFullscreen ? 26 : 19
-            case "XL": isFullscreen ? 32 : 23
-            default: isFullscreen ? 21 : 15
-            }
-            let textColor: Color = switch vm.settings.subtitleTextColor {
-            case "Yellow": .yellow
-            case "Cyan": .cyan
-            default: .white
-            }
-            let bgOpacity: Double = switch vm.settings.subtitleBackgroundStyle {
-            case "None": 0.0
-            case "Translucent": 0.45
-            default: 0.78
-            }
             VStack {
                 Spacer()
-                Text(displayedText)
-                    .font(.system(size: baseSize, weight: .medium))
-                    .foregroundStyle(textColor)
+                Text(revealedSubtitleText(for: cue))
+                    .font(.system(size: subtitleFontSize, weight: .medium))
+                    .foregroundStyle(subtitleColor)
                     .shadow(color: .black.opacity(0.95), radius: 1.5, x: 0, y: 1)
                     .multilineTextAlignment(.center)
                     .lineLimit(3)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 4)
                     .background(
-                        Color.black.opacity(bgOpacity),
+                        Color.black.opacity(subtitleBgOpacity),
                         in: RoundedRectangle(cornerRadius: 4)
                     )
                     .padding(.horizontal, 32)
