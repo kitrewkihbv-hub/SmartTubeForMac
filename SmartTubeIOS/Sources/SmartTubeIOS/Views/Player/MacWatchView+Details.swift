@@ -104,8 +104,14 @@ extension MacWatchView {
                     }
                 }
 
-                Toggle("Save Selected", isOn: $store.settings.saveSelectedPlayerEngine)
-                Toggle("Use Next One if Buffers", isOn: $store.settings.switchPlayerOnBufferTimeout)
+                Toggle("Save Selected", isOn: Binding(
+                    get: { store.settings.saveSelectedPlayerEngine },
+                    set: { store.settings.saveSelectedPlayerEngine = $0 }
+                ))
+                Toggle("Use Next One if Buffers", isOn: Binding(
+                    get: { store.settings.switchPlayerOnBufferTimeout },
+                    set: { store.settings.switchPlayerOnBufferTimeout = $0 }
+                ))
             }
 
             if !coordinator.isUsingTOSPlayer, let googleVM = coordinator.googleVM {
