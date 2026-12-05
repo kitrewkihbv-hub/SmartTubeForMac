@@ -178,6 +178,9 @@ public struct AppSettings: Codable {
     public var useTOSPlayerOnMac: Bool
     public var saveSelectedPlayerEngine: Bool
     public var switchPlayerOnBufferTimeout: Bool
+    public var subtitleFontSize: String
+    public var subtitleBackgroundStyle: String
+    public var subtitleTextColor: String
 
     // MARK: Morphe Appearance & Customization
     /// When `true`, `customAccentHex` overrides the preset `accentColor`.
@@ -616,6 +619,9 @@ extension AppSettings {
         case useTOSPlayerOnMac
         case saveSelectedPlayerEngine
         case switchPlayerOnBufferTimeout
+        case subtitleFontSize
+        case subtitleBackgroundStyle
+        case subtitleTextColor
         case useCustomAccentColor
         case customAccentHex
         case surfaceStyle
