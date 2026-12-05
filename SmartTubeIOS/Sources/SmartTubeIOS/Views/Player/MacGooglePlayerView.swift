@@ -486,7 +486,7 @@ struct MacGooglePlayerView: View {
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 4) {
-                        ForEach(filtered) { cue in
+                        ForEach(filtered, id: \.startTime) { cue in
                             transcriptRow(for: cue)
                         }
                     }
@@ -504,7 +504,7 @@ struct MacGooglePlayerView: View {
     }
 
     private func transcriptRow(for cue: CaptionCue) -> some View {
-        let isCurrent = vm.captionsManager.currentCaptionCue?.id == cue.id
+        let isCurrent = vm.captionsManager.currentCaptionCue?.startTime == cue.startTime
         return Button {
             vm.seek(to: cue.startTime)
         } label: {
