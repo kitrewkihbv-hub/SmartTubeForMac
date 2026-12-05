@@ -159,6 +159,7 @@ public final class MacGooglePlayerViewModel {
     @ObservationIgnored var nowPlayingArtwork: MPMediaItemArtwork?
     @ObservationIgnored var nowPlayingArtworkVideoId: String?
     @ObservationIgnored var nowPlayingArtworkTask: Task<Void, Never>?
+    public let captionsManager = CaptionsManager()
     @ObservationIgnored nonisolated(unsafe) private var rateObservation: NSKeyValueObservation?
     @ObservationIgnored nonisolated(unsafe) private var timeControlObservation: NSKeyValueObservation?
     @ObservationIgnored var isStopped: Bool = false
@@ -411,6 +412,7 @@ public final class MacGooglePlayerViewModel {
         player.pause()
         player.replaceCurrentItem(with: nil)
         activeProxyLoader = nil
+        captionsManager.cancel()
         clearNowPlaying()
     }
 
@@ -463,6 +465,7 @@ public final class MacGooglePlayerViewModel {
                 if secs.isFinite && secs >= 0 {
                     self.currentTime = secs
                     self.evaluateSponsorBlock(at: secs)
+                    self.captionsManager.updateCaptionCue(for: secs)
                 }
                 if let item = self.player.currentItem {
                     let dur = item.duration.seconds
@@ -637,6 +640,14 @@ public final class MacGooglePlayerViewModel {
                 ?? downloadWebInfo?.video.duration
             if let d = metaDuration, d > 0, self.duration <= 0 {
                 self.duration = d
+            }
+            if self.captionsManager.availableCaptions.isEmpty {
+                let tracks = [visionInfo, vrInfo, androidInfo, downloadWebInfo, tvEmbedInfo]
+                    .compactMap { $0?.captionTracks }
+                    .first { !$0.isEmpty } ?? []
+                if !tracks.isEmpty {
+                    self.captionsManager.availableCaptions = tracks
+                }
             }
 
             // Record direct progressive HTTPS MP4 URL for external Chrome / Safari ("Open in Chrome")

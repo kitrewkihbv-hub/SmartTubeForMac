@@ -23,6 +23,7 @@ struct MacGooglePlayerView: View {
         case main
         case speed
         case quality
+        case subtitles
     }
 
     @State private var showControls: Bool = true
@@ -105,6 +106,25 @@ struct MacGooglePlayerView: View {
                     .background(.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 10))
                     .allowsHitTesting(false)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+
+            // 3b. Subtitles / Closed Captions Overlay
+            if let cueText = vm.captionsManager.currentCaptionCue?.text, !cueText.isEmpty {
+                VStack {
+                    Spacer()
+                    Text(cueText)
+                        .font(.system(size: isFullscreen ? 20 : 15, weight: .medium))
+                        .foregroundStyle(.white)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                        .background(.black.opacity(0.76), in: RoundedRectangle(cornerRadius: 6))
+                        .padding(.horizontal, 32)
+                        .padding(.bottom, controlsVisible ? 74 : 24)
+                }
+                .allowsHitTesting(false)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .zIndex(25)
             }
 
             // 4. Floating Google Chrome White `⋮` Popup Card
@@ -419,6 +439,18 @@ struct MacGooglePlayerView: View {
                 }
 
                 GoogleMenuRowButton(
+                    icon: "captions.bubble",
+                    title: "Subtitles",
+                    trailingText: vm.captionsManager.selectedCaption?.name
+                        ?? (vm.captionsManager.availableCaptions.isEmpty ? "None" : "Off"),
+                    showChevron: !vm.captionsManager.availableCaptions.isEmpty
+                ) {
+                    if !vm.captionsManager.availableCaptions.isEmpty {
+                        popupPage = .subtitles
+                    }
+                }
+
+                GoogleMenuRowButton(
                     icon: "pip.enter",
                     title: "Picture in picture",
                     trailingText: nil,
@@ -456,6 +488,28 @@ struct MacGooglePlayerView: View {
                         isSelected: abs(vm.playbackSpeed - speed) < 0.02
                     ) {
                         vm.setPlaybackSpeed(speed)
+                        popupPage = .none
+                    }
+                }
+
+            case .subtitles:
+                GoogleMenuBackHeader(title: "Subtitles") {
+                    popupPage = .main
+                }
+                Divider().background(Color.black.opacity(0.08))
+                GoogleMenuCheckRow(
+                    title: "Off",
+                    isSelected: vm.captionsManager.selectedCaption == nil
+                ) {
+                    vm.captionsManager.selectCaption(nil, currentTime: vm.currentTime)
+                    popupPage = .none
+                }
+                ForEach(vm.captionsManager.availableCaptions) { track in
+                    GoogleMenuCheckRow(
+                        title: track.name,
+                        isSelected: vm.captionsManager.selectedCaption?.id == track.id
+                    ) {
+                        vm.captionsManager.selectCaption(track, currentTime: vm.currentTime)
                         popupPage = .none
                     }
                 }
