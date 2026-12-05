@@ -487,28 +487,7 @@ struct MacGooglePlayerView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 4) {
                         ForEach(filtered) { cue in
-                            let isCurrent = vm.captionsManager.currentCaptionCue?.id == cue.id
-                            Button {
-                                vm.seek(to: cue.startTime)
-                            } label: {
-                                HStack(alignment: .top, spacing: 8) {
-                                    Text(Self.formatTimestamp(cue.startTime))
-                                        .font(.system(size: 11, design: .monospaced))
-                                        .foregroundStyle(.white.opacity(0.6))
-                                    Text(cue.text)
-                                        .font(.system(size: 12, weight: isCurrent ? .semibold : .regular))
-                                        .foregroundStyle(isCurrent ? .yellow : .white)
-                                        .multilineTextAlignment(.leading)
-                                    Spacer(minLength: 0)
-                                }
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 4)
-                                .background(
-                                    isCurrent ? Color.white.opacity(0.14) : Color.clear,
-                                    in: RoundedRectangle(cornerRadius: 5)
-                                )
-                            }
-                            .buttonStyle(.plain)
+                            transcriptRow(for: cue)
                         }
                     }
                 }
@@ -522,6 +501,31 @@ struct MacGooglePlayerView: View {
             RoundedRectangle(cornerRadius: 12)
                 .stroke(.white.opacity(0.15), lineWidth: 1)
         )
+    }
+
+    private func transcriptRow(for cue: CaptionCue) -> some View {
+        let isCurrent = vm.captionsManager.currentCaptionCue?.id == cue.id
+        return Button {
+            vm.seek(to: cue.startTime)
+        } label: {
+            HStack(alignment: .top, spacing: 8) {
+                Text(Self.formatTimestamp(cue.startTime))
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.6))
+                Text(cue.text)
+                    .font(.system(size: 12, weight: isCurrent ? .semibold : .regular))
+                    .foregroundStyle(isCurrent ? .yellow : .white)
+                    .multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
+            .background(
+                isCurrent ? Color.white.opacity(0.14) : Color.clear,
+                in: RoundedRectangle(cornerRadius: 5)
+            )
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: - Google Chrome White Floating `⋮` Overflow Menu
