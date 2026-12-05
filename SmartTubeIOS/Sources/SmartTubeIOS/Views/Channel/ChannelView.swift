@@ -28,6 +28,7 @@ public struct ChannelView: View {
     #if os(iOS)
     @Environment(PlayerRouter.self) private var playerRouter
     #elseif os(macOS)
+    @Environment(\.dismiss) private var dismiss
     @Environment(MacPlayerCoordinator.self) private var macPlayerCoordinator: MacPlayerCoordinator?
     #endif
 
@@ -295,6 +296,7 @@ public struct ChannelView: View {
             await CurrentQueueStore.shared.replaceAll(with: queueSource)
             coordinator.refreshQueueSnapshot()
         }
+        dismiss()
     }
     #endif
 

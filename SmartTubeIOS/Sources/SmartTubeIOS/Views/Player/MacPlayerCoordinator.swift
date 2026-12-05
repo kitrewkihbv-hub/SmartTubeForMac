@@ -945,6 +945,12 @@ public final class MacPlayerCoordinator {
                 else { return }
                 self.switchEngine(useTOS: true)
             }
+            vm.onPreviousVideo = { [weak self] in
+                self?.playPrevious()
+            }
+            vm.onNextVideo = { [weak self] in
+                self?.playNext()
+            }
             googleVM = vm
         }
     }

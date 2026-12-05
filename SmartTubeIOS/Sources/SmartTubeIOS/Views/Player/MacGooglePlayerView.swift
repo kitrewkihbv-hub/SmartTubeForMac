@@ -161,6 +161,17 @@ struct MacGooglePlayerView: View {
             // Top controls row: Play + Timestamp on left | Volume + Fullscreen + ⋮ on right
             HStack(spacing: 6) {
                 HStack(spacing: 6) {
+                    if let onPrevious = vm.onPreviousVideo {
+                        GoogleCircleIconButton(
+                            systemName: "backward.end.fill",
+                            helpText: "Previous video"
+                        ) {
+                            popupPage = .none
+                            onPrevious()
+                            bumpControlsVisibility()
+                        }
+                    }
+
                     GoogleCircleIconButton(
                         systemName: vm.isPlaying ? "pause.fill" : "play.fill",
                         helpText: vm.isPlaying ? "Pause (k)" : "Play (k)"
@@ -168,6 +179,17 @@ struct MacGooglePlayerView: View {
                         popupPage = .none
                         vm.togglePlayPause()
                         bumpControlsVisibility()
+                    }
+
+                    if let onNext = vm.onNextVideo {
+                        GoogleCircleIconButton(
+                            systemName: "forward.end.fill",
+                            helpText: "Next video"
+                        ) {
+                            popupPage = .none
+                            onNext()
+                            bumpControlsVisibility()
+                        }
                     }
 
                     Text("\(Self.formatTimestamp(displayedTime)) / \(Self.formatTimestamp(vm.duration))")

@@ -138,6 +138,8 @@ public final class MacGooglePlayerViewModel {
     public var onOpenInChrome: (() -> Void)?
     public var onVideoEnded: (() -> Void)?
     public var onUnplayableFallbackToTOS: (() -> Void)?
+    public var onPreviousVideo: (() -> Void)?
+    public var onNextVideo: (() -> Void)?
 
     // MARK: - Private State
 
