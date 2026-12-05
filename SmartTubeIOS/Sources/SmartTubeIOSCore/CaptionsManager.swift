@@ -52,7 +52,12 @@ public final class CaptionsManager {
             guard let self else { return }
             do {
                 let parser = WebVTTParser()
-                let cues = try await parser.fetchCues(from: track.baseURL)
+                let jsonCues = (try? await parser.fetchYouTubeJSON3Cues(from: track.baseURL)) ?? []
+                let cues = if !jsonCues.isEmpty {
+                    jsonCues
+                } else {
+                    try await parser.fetchCues(from: track.baseURL)
+                }
                 guard !Task.isCancelled else { return }
                 self.captionCues = cues
                 self.updateCaptionCue(for: timeToApply)

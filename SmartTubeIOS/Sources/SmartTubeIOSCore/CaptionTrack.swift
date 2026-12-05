@@ -14,11 +14,35 @@ public struct CaptionTrack: Identifiable, Hashable, Sendable {
 
 // MARK: - CaptionCue
 
+/// A single word/segment with a relative time offset inside a `CaptionCue`.
+public struct CaptionWordSegment: Sendable {
+    public let text: String
+    public let offset: TimeInterval
+
+    public init(text: String, offset: TimeInterval) {
+        self.text = text
+        self.offset = offset
+    }
+}
+
 /// A single timed text segment parsed from a WebVTT file.
 public struct CaptionCue: Sendable {
     public let startTime: TimeInterval
     public let endTime: TimeInterval
     public let text: String
+    public let segments: [CaptionWordSegment]
+
+    public init(
+        startTime: TimeInterval,
+        endTime: TimeInterval,
+        text: String,
+        segments: [CaptionWordSegment] = []
+    ) {
+        self.startTime = startTime
+        self.endTime = endTime
+        self.text = text
+        self.segments = segments
+    }
 }
 
 // MARK: - WebVTTParser
@@ -30,6 +54,53 @@ public actor WebVTTParser {
 
     public init(session: URLSession = .shared) {
         self.session = session
+    }
+
+    /// Fetches YouTube's `fmt=json3` timedtext format which includes per-word `tOffsetMs` timestamps.
+    public func fetchYouTubeJSON3Cues(from url: URL) async throws -> [CaptionCue] {
+        var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        var items = components?.queryItems ?? []
+        items.removeAll { $0.name == "fmt" }
+        items.append(URLQueryItem(name: "fmt", value: "json3"))
+        components?.queryItems = items
+        guard let jsonURL = components?.url else { return [] }
+
+        var request = URLRequest(url: jsonURL)
+        request.setValue("application/json, */*", forHTTPHeaderField: "Accept")
+        let (data, _) = try await session.data(for: request)
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let events = root["events"] as? [[String: Any]] else {
+            return []
+        }
+
+        var cues: [CaptionCue] = []
+        for event in events {
+            guard let tStartMs = event["tStartMs"] as? Double,
+                  let segs = event["segs"] as? [[String: Any]] else {
+                continue
+            }
+            let dDurationMs = (event["dDurationMs"] as? Double) ?? 2000.0
+            let startTime = tStartMs / 1000.0
+            let endTime = (tStartMs + dDurationMs) / 1000.0
+
+            var segments: [CaptionWordSegment] = []
+            var fullText = ""
+            for seg in segs {
+                guard let utf8 = seg["utf8"] as? String else { continue }
+                let offsetMs = (seg["tOffsetMs"] as? Double) ?? 0.0
+                segments.append(CaptionWordSegment(text: utf8, offset: offsetMs / 1000.0))
+                fullText += utf8
+            }
+            let cleaned = fullText.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleaned.isEmpty else { continue }
+            cues.append(CaptionCue(
+                startTime: startTime,
+                endTime: endTime,
+                text: cleaned,
+                segments: segments
+            ))
+        }
+        return cues.sorted { $0.startTime < $1.startTime }
     }
 
     /// Fetches and parses the VTT file at `url`. Returns cues sorted by start time.
