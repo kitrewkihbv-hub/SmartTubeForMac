@@ -143,3 +143,16 @@ struct ChannelViewModelTests {
         #expect(vm.videos.last?.channelAvatarURL == avatar)
     }
 }
+
+@Suite("Channel search popularity")
+struct ChannelSearchPopularityTests {
+    @Test("abbreviated counts sort by numeric popularity, not display text")
+    func counts() {
+        #expect(InnerTubeAPI.subscriberPopularity("1.2M subscribers") == 1_200_000)
+        #expect(InnerTubeAPI.subscriberPopularity("950K subscribers") == 950_000)
+        #expect(InnerTubeAPI.subscriberPopularity("1,234 subscribers") == 1_234)
+        #expect(InnerTubeAPI.subscriberPopularity(nil) == 0)
+        #expect(InnerTubeAPI.subscriberPopularity("@handle") == 0)
+        #expect(InnerTubeAPI.subscriberPopularity("2B subscribers") > InnerTubeAPI.subscriberPopularity("90M subscribers"))
+    }
+}

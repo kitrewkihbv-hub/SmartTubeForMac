@@ -37,7 +37,7 @@ public struct SearchView: View {
             }
             Group {
                 #if os(tvOS)
-                if vm.isLoading || !vm.results.isEmpty {
+                if vm.isLoading || !vm.results.isEmpty || !vm.channelResults.isEmpty {
                     resultsView
                 } else if vm.query.isEmpty {
                     suggestionsListView
@@ -47,7 +47,7 @@ public struct SearchView: View {
                 #else
                 if isSearchFocused {
                     suggestionsListView
-                } else if vm.isLoading || !vm.results.isEmpty {
+                } else if vm.isLoading || !vm.results.isEmpty || !vm.channelResults.isEmpty {
                     resultsView
                 } else if !vm.query.isEmpty {
                     noResultsView
@@ -229,6 +229,27 @@ public struct SearchView: View {
         return ScrollView {
             if vm.isLoading && vm.results.isEmpty {
                 ProgressView().frame(maxWidth: .infinity).padding()
+            }
+            if !vm.channelResults.isEmpty {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Channels · Most subscribers first").font(.headline)
+                    ForEach(vm.channelResults) { channel in
+                        Button {
+                            channelDestination = ChannelDestination(channelId: channel.id)
+                        } label: {
+                            HStack(spacing: 12) {
+                                ChannelAvatarView(channelId: channel.id, channelTitle: channel.title, avatarURL: channel.thumbnailURL, size: 48)
+                                VStack(alignment: .leading) {
+                                    Text(channel.title).font(.headline)
+                                    if let count = channel.subscriberCount {
+                                        Text(count).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }
+                                Spacer()
+                            }.contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                    }
+                }.padding()
             }
             VideoGridSection(
                 videos: displayResults,

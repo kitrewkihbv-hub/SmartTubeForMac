@@ -1001,6 +1001,13 @@ final class WebPlayerHostNSView: NSView {
             sub.removeFromSuperview()
         }
         if webView.superview !== self {
+            // A SwiftUI layout transition can keep the outgoing host alive for
+            // another runloop. Revoke its ownership before transplanting so its
+            // delayed window callbacks cannot steal the player back.
+            if let previous = webView.superview as? WebPlayerHostNSView {
+                previous.hostedWebView = nil
+                previous.onWindowReady = nil
+            }
             webView.removeFromSuperview()
             webView.translatesAutoresizingMaskIntoConstraints = true
             webView.autoresizingMask = [.width, .height]
@@ -1042,9 +1049,9 @@ final class WebPlayerHostNSView: NSView {
                     self.syncWebViewGeometry(forceJSResize: true)
                 }
             }
-        } else if let webView = hostedWebView, webView.superview === self {
-            webView.removeFromSuperview()
         }
+        // Do not detach on window=nil: SwiftUI may temporarily detach this
+        // host while changing layouts. The next live host claims the player.
     }
 
     override func layout() {

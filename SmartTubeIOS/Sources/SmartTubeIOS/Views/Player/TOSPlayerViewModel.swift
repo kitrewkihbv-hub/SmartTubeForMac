@@ -730,6 +730,22 @@ final class TOSPlayerViewModel: NSObject {
 
     // MARK: - Embed URL loader
 
+    private static var nativeFullscreenBridgeJS: String {
+        #if os(macOS)
+        return """
+        function nativeFullscreen() {
+            postMsg({type: 'toggleFullscreen'});
+            return Promise.resolve();
+        }
+        Element.prototype.requestFullscreen = nativeFullscreen;
+        Element.prototype.webkitRequestFullscreen = nativeFullscreen;
+        Element.prototype.webkitRequestFullScreen = nativeFullscreen;
+        """
+        #else
+        return ""
+        #endif
+    }
+
     /// Sync YouTube session cookies from `HTTPCookieStorage.shared` (where the
     /// YouTube TV device-code sign-in flow + `AuthService.fetchYouTubeWebCookies`
     /// land them) into `WKWebsiteDataStore.default()` (where the IFrame reads
@@ -1106,6 +1122,10 @@ final class TOSPlayerViewModel: NSObject {
                 }
             }
 
+            // Route programmatic fullscreen requests through the same native
+            // layout path as the button; do not enter WebKit element fullscreen.
+            \(Self.nativeFullscreenBridgeJS)
+
             // Bridge YouTube's built-in fullscreen button, video double-click, and 'F' shortcut
             // to native macOS edge-to-edge Fullscreen.
             document.addEventListener('click', function(ev) {
@@ -1114,7 +1134,7 @@ final class TOSPlayerViewModel: NSObject {
                 var fsBtn = t.closest('.ytp-fullscreen-button');
                 if (fsBtn) {
                     ev.preventDefault();
-                    ev.stopPropagation();
+                    ev.stopImmediatePropagation();
                     postMsg({type: 'toggleFullscreen'});
                 }
             }, true);
@@ -1126,7 +1146,7 @@ final class TOSPlayerViewModel: NSObject {
                 }
                 if (document.querySelector('video')) {
                     ev.preventDefault();
-                    ev.stopPropagation();
+                    ev.stopImmediatePropagation();
                     postMsg({type: 'toggleFullscreen'});
                 }
             }, true);

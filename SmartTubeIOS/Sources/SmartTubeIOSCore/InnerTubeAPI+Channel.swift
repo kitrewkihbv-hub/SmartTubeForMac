@@ -333,6 +333,28 @@ extension InnerTubeAPI {
     //
     // Handles channelRenderer, gridChannelRenderer, compactChannelRenderer, and
     // TVHTML5 tileRenderer with TILE_CONTENT_TYPE_CHANNEL.
+    public func searchChannels(query: String) async throws -> [Channel] {
+        var body = makeBody(client: webClientContext)
+        body["query"] = query
+        body["params"] = "EgIQAg%3D%3D"
+        let data = try await post(endpoint: "search", body: body)
+        let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
+        return parseChannelRenderers(from: json).sorted {
+            let lhs = Self.subscriberPopularity($0.subscriberCount)
+            let rhs = Self.subscriberPopularity($1.subscriberCount)
+            return lhs == rhs ? $0.title.localizedStandardCompare($1.title) == .orderedAscending : lhs > rhs
+        }
+    }
+
+    /// YouTube supplies abbreviated, localized display counts, not exact totals.
+    static func subscriberPopularity(_ text: String?) -> Double {
+        guard let text else { return 0 }
+        let token = text.uppercased().split(separator: " ").first.map(String.init) ?? ""
+        let number = Double(token.filter { $0.isNumber || $0 == "." }) ?? 0
+        let multiplier: Double = token.contains("B") ? 1_000_000_000 : token.contains("M") ? 1_000_000 : token.contains("K") ? 1_000 : 1
+        return number * multiplier
+    }
+
     private func parseChannelRenderers(from json: [String: Any]) -> [Channel] {
         var channels: [Channel] = []
         var seen = Set<String>()

@@ -251,15 +251,11 @@ struct VideoGridSection: View {
                             if video.id == videos.last?.id { loadMore?() }
                         }
                     #elseif os(macOS)
-                    Button {
-                        onSelect(video)
-                    } label: {
-                        VideoCardView(video: video, compact: true)
-                            .padding(.horizontal)
-                            .padding(.vertical, 6)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
+                    VideoCardView(video: video, compact: true)
+                        .padding(.horizontal)
+                        .padding(.vertical, 6)
+                        .contentShape(Rectangle())
+                    .onTapGesture { onSelect(video) }
                     .accessibilityIdentifier("video.card.\(video.id)")
                     .accessibilityValue(video.isShort ? "short" : "")
                     .onAppear {
@@ -322,13 +318,9 @@ struct VideoGridSection: View {
             ) {
                 ForEach(videos) { video in
                     #if os(macOS)
-                    Button {
-                        onSelect(video)
-                    } label: {
-                        VideoCardView(video: video, compact: false)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
+                    VideoCardView(video: video, compact: false)
+                        .contentShape(Rectangle())
+                    .onTapGesture { onSelect(video) }
                     .accessibilityIdentifier("video.card.\(video.id)")
                     .accessibilityValue(video.isShort ? "short" : "")
                     .onAppear {
@@ -378,14 +370,10 @@ struct VideoRowSection: View {
                         .frame(width: 360)
                         .accessibilityIdentifier("video.card.\(video.id)")
                     #elseif os(macOS)
-                    Button {
-                        onSelect(video)
-                    } label: {
-                        VideoCardView(video: video, compact: false)
-                            .frame(width: 240)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
+                    VideoCardView(video: video, compact: false)
+                        .frame(width: 240)
+                        .contentShape(Rectangle())
+                    .onTapGesture { onSelect(video) }
                     .accessibilityIdentifier("video.card.\(video.id)")
                     #else
                     VideoCardView(video: video, compact: false)

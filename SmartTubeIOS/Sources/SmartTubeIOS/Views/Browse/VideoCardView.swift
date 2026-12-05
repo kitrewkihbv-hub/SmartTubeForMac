@@ -397,6 +397,12 @@ public struct VideoCardView: View {
         #endif
     }
 
+    private func openCardChannel() {
+        guard let channelId = video.channelId, !channelId.isEmpty else { return }
+        NotificationCenter.default.post(name: .openChannel, object: nil,
+            userInfo: ["channelId": channelId, "channelTitle": video.channelTitle])
+    }
+
     // MARK: - Body
 
     public var body: some View {
@@ -518,6 +524,7 @@ public struct VideoCardView: View {
                         avatarURL: video.channelAvatarURL,
                         size: 32
                     )
+                    .highPriorityGesture(TapGesture().onEnded { openCardChannel() })
                     .padding(.top, 2)
                 }
 
@@ -531,6 +538,7 @@ public struct VideoCardView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                        .highPriorityGesture(TapGesture().onEnded { openCardChannel() })
                         .accessibilityIdentifier("video.card.channelName")
                     #else
                     Text(video.channelTitle)
@@ -545,6 +553,7 @@ public struct VideoCardView: View {
                                 userInfo: ["channelId": channelId, "channelTitle": video.channelTitle]
                             )
                         }
+                        .highPriorityGesture(TapGesture().onEnded { openCardChannel() })
                         .accessibilityIdentifier("video.card.channelName")
                     #endif
                     if !store.settings.hideViewCountInFeed {
@@ -610,12 +619,14 @@ public struct VideoCardView: View {
                             avatarURL: video.channelAvatarURL,
                             size: 18
                         )
+                        .highPriorityGesture(TapGesture().onEnded { openCardChannel() })
                     }
                     #if os(macOS)
                     Text(video.channelTitle)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                        .highPriorityGesture(TapGesture().onEnded { openCardChannel() })
                         .accessibilityIdentifier("video.card.channelName")
                     #else
                     Text(video.channelTitle)
@@ -630,6 +641,7 @@ public struct VideoCardView: View {
                                 userInfo: ["channelId": channelId, "channelTitle": video.channelTitle]
                             )
                         }
+                        .highPriorityGesture(TapGesture().onEnded { openCardChannel() })
                         .accessibilityIdentifier("video.card.channelName")
                     #endif
                 }

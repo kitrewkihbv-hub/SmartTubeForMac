@@ -12,6 +12,7 @@ public final class SearchViewModel {
     public var query: String = ""
     public var filter: SearchFilter = .default
     public private(set) var results: [Video] = []
+    public private(set) var channelResults: [Channel] = []
     public private(set) var suggestions: [String] = []
     public private(set) var history: [SearchHistoryEntry] = []
     public private(set) var isLoading: Bool = false
@@ -66,6 +67,7 @@ public final class SearchViewModel {
         let trimmed = query.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return }
         results = []
+        channelResults = []
         nextPageToken = nil
         searchTask?.cancel()
         searchTask = Task { await performSearch(query: trimmed, filter: filter) }
@@ -106,6 +108,7 @@ public final class SearchViewModel {
         filter = newFilter
         guard !query.trimmingCharacters(in: .whitespaces).isEmpty else { return }
         results = []
+        channelResults = []
         nextPageToken = nil
         searchTask?.cancel()
         searchTask = Task { await performSearch(query: query, filter: filter) }
@@ -118,12 +121,17 @@ public final class SearchViewModel {
 
     private func performSearch(query: String, continuationToken: String? = nil, filter: SearchFilter = .default) async {
         isLoading = true
-        defer { isLoading = false }
+        error = nil
+        defer { if !Task.isCancelled { isLoading = false } }
         do {
+            async let channels = api.searchChannels(query: query)
             let group = try await retryWithBackoff(label: "SearchVM") {
                 try await api.search(query: query, continuationToken: continuationToken, filter: filter)
             }
+            let matchingChannels = (try? await channels) ?? []
+            guard !Task.isCancelled else { return }
             if continuationToken == nil {
+                channelResults = matchingChannels
                 results = group.videos
             } else {
                 results.append(contentsOf: group.videos)

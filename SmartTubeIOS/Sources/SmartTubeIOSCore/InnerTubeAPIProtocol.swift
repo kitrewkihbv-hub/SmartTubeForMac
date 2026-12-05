@@ -40,6 +40,7 @@ public protocol InnerTubeAPIProtocol: AnyObject, Sendable {
 
     // MARK: Search
     func search(query: String, continuationToken: String?, filter: SearchFilter) async throws -> VideoGroup
+    func searchChannels(query: String) async throws -> [Channel]
     func fetchSearchSuggestions(query: String) async throws -> [String]
 
     // MARK: Playlist
@@ -60,6 +61,8 @@ public protocol InnerTubeAPIProtocol: AnyObject, Sendable {
 // MARK: - Default-parameter convenience wrappers
 
 public extension InnerTubeAPIProtocol {
+
+    func searchChannels(query: String) async throws -> [Channel] { [] }
 
     /// Fetches the flat recommended home feed from the first page.
     func fetchHome() async throws -> VideoGroup {
