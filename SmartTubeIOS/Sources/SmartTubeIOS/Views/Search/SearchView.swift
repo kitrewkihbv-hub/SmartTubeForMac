@@ -10,20 +10,28 @@ public struct SearchView: View {
     @Environment(SearchViewModel.self) private var vm
     @Environment(\.innerTubeAPI) private var api
     @Environment(SettingsStore.self) private var store
+    @Environment(AuthService.self) private var auth
     @State private var selectedVideo: Video?
     @State private var channelDestination: ChannelDestination?
     @State private var showFilterSheet = false
     @FocusState private var isSearchFocused: Bool
     #if os(iOS)
     @Environment(PlayerRouter.self) private var playerRouter
+    #elseif os(macOS)
+    @Environment(MacPlayerCoordinator.self) private var macPlayerCoordinator: MacPlayerCoordinator?
     #endif
 
     public init() {}
 
     public var body: some View {
         VStack(spacing: 0) {
+            #if os(macOS)
+            macSearchFilterToolbar
+            Divider()
+            #else
             searchBar
             Divider()
+            #endif
             if !vm.query.isEmpty {
                 filterChipsRow
             }
@@ -58,7 +66,12 @@ public struct SearchView: View {
         .toolbar(.hidden, for: .navigationBar)
         #endif
         .navigationDestination(item: $channelDestination) { dest in
+            #if os(macOS)
             ChannelView(channelId: dest.channelId)
+                .environment(macPlayerCoordinator ?? MacPlayerCoordinator.shared)
+            #else
+            ChannelView(channelId: dest.channelId)
+            #endif
         }
         .onReceive(NotificationCenter.default.publisher(for: .openChannel)) { note in
             guard let channelId = note.userInfo?["channelId"] as? String, !channelId.isEmpty else { return }
@@ -76,6 +89,44 @@ public struct SearchView: View {
     }
 
     // MARK: - Search bar
+
+    #if os(macOS)
+    private var macSearchFilterToolbar: some View {
+        HStack(spacing: 8) {
+            ForEach(SearchFilter.SortOrder.allCases, id: \.self) { order in
+                let isSelected = vm.filter.sortOrder == order
+                Button {
+                    var updated = vm.filter
+                    updated.sortOrder = order
+                    vm.applyFilter(updated)
+                } label: {
+                    Text(order.label)
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(
+                            isSelected ? store.settings.resolvedAccentColor : Color.primary.opacity(0.07),
+                            in: Capsule()
+                        )
+                        .foregroundStyle(isSelected ? Color.white : Color.primary)
+                }
+                .buttonStyle(.plain)
+            }
+            Spacer()
+            Button {
+                showFilterSheet = true
+            } label: {
+                Label("Filters", systemImage: vm.filter.isDefault ? "slider.horizontal.3" : "line.3.horizontal.decrease.circle.fill")
+                    .font(.caption.weight(.semibold))
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .accessibilityIdentifier("search.filterButton")
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 10)
+    }
+    #endif
 
     private var searchBar: some View {
         @Bindable var vm = vm
@@ -189,6 +240,14 @@ public struct SearchView: View {
                         let toPlay = await CurrentQueueStore.shared.videoAt(index: startIdx) ?? video
                         #if os(iOS)
                         playerRouter.open(video: toPlay, api: api)
+                        #elseif os(macOS)
+                        (macPlayerCoordinator ?? MacPlayerCoordinator.shared).open(
+                            video: toPlay,
+                            api: api,
+                            settings: store.settings,
+                            authToken: auth.accessToken,
+                            sapisid: auth.sapisid
+                        )
                         #else
                         selectedVideo = toPlay
                         #endif
@@ -289,12 +348,14 @@ public struct SearchView: View {
         }
         .listStyle(.plain)
         .accessibilityIdentifier("search.suggestionsContainer")
+        #if os(iOS)
         // Tapping empty list space (outside a row) must dismiss the keyboard.
         // Task #202: the resultsView and noResultsView already had this gesture
         // but suggestionsListView (shown while keyboard is open) was missing it.
         // .contentShape(Rectangle()) makes the transparent empty space tappable.
         .contentShape(Rectangle())
         .onTapGesture { isSearchFocused = false }
+        #endif
     }
 
     private var placeholderView: some View {

@@ -20,10 +20,13 @@ public struct HomeView: View {
     @Environment(\.scenePhase) private var scenePhase
     #if os(iOS)
     @Environment(PlayerRouter.self) private var playerRouter
+    #elseif os(macOS)
+    @Environment(MacPlayerCoordinator.self) private var macPlayerCoordinator: MacPlayerCoordinator?
     #endif
 
     // "Home" is always first; its type is .home.
-    @State private var selectedSection: BrowseSection = BrowseSection.allSections[0]
+    private let preferredInitialSectionType: BrowseSection.SectionType?
+    @State private var selectedSection: BrowseSection
     @State private var selectedVideo: Video?
     @State private var selectedPlaylist: Video?
     @State private var shortsPresentation: ShortsPresentation?
@@ -62,13 +65,32 @@ public struct HomeView: View {
         {
             all.insert(BrowseSection(type: .recommended), at: homeIdx + 1)
         }
+        if let preferredInitialSectionType,
+            !all.contains(where: { $0.type == preferredInitialSectionType })
+        {
+            let target =
+                BrowseSection.allSections.first { $0.type == preferredInitialSectionType }
+                ?? BrowseSection(
+                    id: preferredInitialSectionType.rawValue,
+                    title: preferredInitialSectionType.defaultTitle,
+                    type: preferredInitialSectionType
+                )
+            all.append(target)
+        }
         if store.settings.hideShorts {
             return all.filter { $0.type != .shorts }
         }
         return all
     }
 
-    public init(api: InnerTubeAPI) {
+    public init(api: InnerTubeAPI, initialSectionType: BrowseSection.SectionType? = nil) {
+        self.preferredInitialSectionType = initialSectionType
+        let initial =
+            initialSectionType.map { type in
+                BrowseSection.allSections.first { $0.type == type }
+                    ?? BrowseSection(id: type.rawValue, title: type.defaultTitle, type: type)
+            } ?? BrowseSection.allSections[0]
+        _selectedSection = State(initialValue: initial)
         _homeVM = State(initialValue: HomeViewModel(api: api))
         _sectionVM = State(initialValue: BrowseViewModel(api: api))
     }
@@ -100,10 +122,20 @@ public struct HomeView: View {
             }
                 #endif
                 .navigationDestination(item: $selectedPlaylist) { stub in
+                    #if os(macOS)
                     PlaylistView(playlistId: stub.id, playlistTitle: stub.title, api: api)
+                        .environment(macPlayerCoordinator ?? MacPlayerCoordinator.shared)
+                    #else
+                    PlaylistView(playlistId: stub.id, playlistTitle: stub.title, api: api)
+                    #endif
                 }
                 .navigationDestination(item: $channelDestination) { dest in
+                    #if os(macOS)
                     ChannelView(channelId: dest.channelId)
+                        .environment(macPlayerCoordinator ?? MacPlayerCoordinator.shared)
+                    #else
+                    ChannelView(channelId: dest.channelId)
+                    #endif
                 }
                 #if os(tvOS)
             .focusSection()
@@ -121,8 +153,8 @@ public struct HomeView: View {
             guard let channelId = note.userInfo?["channelId"] as? String, !channelId.isEmpty else { return }
             channelDestination = ChannelDestination(channelId: channelId)
         }
-        #if os(iOS)
-        // App Intents ("Open Subscriptions in SmartTube"): RootView switches to this tab.
+        #if !os(tvOS)
+        // App Intents / macOS Sidebar ("Subscriptions", "Home", etc.): switch active section.
         // A section hidden in Settings still opens, just without a chip.
         .onReceive(NotificationCenter.default.publisher(for: .smartTubeOpenSection)) { note in
             guard let raw = note.userInfo?["section"] as? String,
@@ -354,6 +386,64 @@ public struct HomeView: View {
                 let hideShorts = store.settings.hideShorts
                 let regularVideos = homeVM.homeRegularVideos
                 let shortsVideos = hideShorts ? [] : homeVM.homeShortsVideos
+                #if os(macOS)
+                // On macOS desktop, place the Shorts shelf inside the ScrollView partway down
+                // the Home feed (after the opening video row) so scrolling down naturally scrolls
+                // Shorts off-screen instead of keeping them pinned over half the window.
+                let leadCount = min(6, regularVideos.count)
+                let leadVideos = Array(regularVideos.prefix(leadCount))
+                let tailVideos = Array(regularVideos.dropFirst(leadCount))
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if !leadVideos.isEmpty {
+                            VideoGridSection(
+                                videos: leadVideos,
+                                onSelect: { selectVideo($0, from: regularVideos) },
+                                loadMore: tailVideos.isEmpty ? { homeVM.loadMoreMerged() } : nil
+                            )
+                        }
+                        if !shortsVideos.isEmpty {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "bolt.square.fill")
+                                        .foregroundStyle(store.settings.resolvedAccentColor)
+                                    Text("Shorts")
+                                        .font(.headline.weight(.bold))
+                                    Spacer()
+                                    Button("Hide Shorts") {
+                                        store.settings.hideShorts = true
+                                    }
+                                    .buttonStyle(.plain)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                }
+                                .padding(.horizontal, 20)
+                                .padding(.top, 6)
+
+                                ShortsRowSection(
+                                    videos: shortsVideos,
+                                    onSelect: { selectVideo($0, from: shortsVideos) },
+                                    accessibilityID: "home.shortsRow",
+                                    loadMore: { homeVM.loadNextShortsPage() }
+                                )
+                            }
+                            .padding(.vertical, 4)
+                        }
+                        if !tailVideos.isEmpty {
+                            VideoGridSection(
+                                videos: tailVideos,
+                                onSelect: { selectVideo($0, from: regularVideos) },
+                                loadMore: { homeVM.loadMoreMerged() }
+                            )
+                        }
+                        let isLoadingMore = homeVM.sections.contains { $0.isLoadingMore }
+                        if isLoadingMore {
+                            ProgressView().frame(maxWidth: .infinity).padding()
+                        }
+                    }
+                }
+                .refreshable { homeVM.load() }
+                #else
                 // ShortsRowSection is placed OUTSIDE the ScrollView so it stays
                 // pinned at the top while the video grid scrolls beneath it.
                 VStack(spacing: 0) {
@@ -389,6 +479,7 @@ public struct HomeView: View {
                     .focusSection()
                     #endif
                 }
+                #endif
             }
         }
     }
@@ -455,14 +546,21 @@ public struct HomeView: View {
         // collapses to zero height — grid items become invisible and non-tappable
         // because LazyVStack never provides a measured height to LazyVGrid.
         // Row groups are few (typically ≤15 carousels) so eager rendering is fine.
-        let gridVideos = sectionVM.videoGroups.filter { $0.layout != .row }
+        let rawGridVideos: [Video] = sectionVM.videoGroups
+            .filter { $0.layout != .row }
             .flatMap(\.videos)
-            .filter { !applyHideShorts || !$0.isShort }
-            .filter { !hideLiveShorts || !($0.isLive && $0.isShort) }
-            .filter { !hideVideoPremieres || !$0.isUpcoming }
-            .filter { !applyHideWatched || !$0.isWatched(threshold: hideWatchedThreshold) }
-            .filter { channelFilter == nil || $0.channelId == channelFilter }
-            .filter { isShorts || !$0.isShort }
+        let gridVideos: [Video] = rawGridVideos.filter { video in
+            if applyHideShorts && video.isShort { return false }
+            if hideLiveShorts && video.isLive && video.isShort { return false }
+            if hideVideoPremieres && video.isUpcoming { return false }
+            if applyHideWatched && video.isWatched(threshold: hideWatchedThreshold) { return false }
+            if let channelFilter, video.channelId != channelFilter { return false }
+            if !isShorts && video.isShort { return false }
+            if store.settings.hideMixesAndPlaylists && video.playlistId != nil && !isSubscriptions {
+                return false
+            }
+            return true
+        }
 
         // #62: distinct (channelId, channelTitle) pairs across the currently loaded
         // Subscriptions videos, for the channel-filter menu. Derived client-side from
@@ -530,8 +628,8 @@ public struct HomeView: View {
                 .padding(.horizontal)
                 .padding(.vertical, 6)
             }
-            // Pinned ShortsRowSection — outside the ScrollView so it stays fixed
-            // at the top while the video content below scrolls.
+            #if !os(macOS)
+            // Pinned ShortsRowSection — outside the ScrollView on iOS/tvOS.
             if !pinnedShorts.isEmpty {
                 ShortsRowSection(
                     videos: pinnedShorts,
@@ -540,11 +638,6 @@ public struct HomeView: View {
                         ? "recommended.shortsRow"
                         : "browse.shortsRow",
                     loadMore: {
-                        // Reaching the end of the shorts row means the user wants more
-                        // content of ALL types — set both flags so onChange keeps
-                        // retrying until both shorts AND non-shorts have grown (or pages
-                        // are exhausted). Without setting needsMoreNonShorts here, pages
-                        // that arrive with only non-shorts would not re-trigger the loop.
                         let allVideos = sectionVM.videoGroups.flatMap(\.videos)
                         shortsCountAtTrigger = allVideos.filter(\.isShort).count
                         nonShortsCountAtTrigger = allVideos.filter { !$0.isShort }.count
@@ -559,6 +652,7 @@ public struct HomeView: View {
                 .focusSection()
                 #endif
             }
+            #endif
             if isShorts {
                 // Shorts chip: vertical portrait card list driven by ShortsRowSection's
                 // internal ScrollView. frame(maxHeight: .infinity) ensures the internal
@@ -590,6 +684,27 @@ public struct HomeView: View {
                         if selectedSection.type == .playlists, queueVideosCount > 0 {
                             currentQueueRow
                         }
+                        #if os(macOS)
+                        if !pinnedShorts.isEmpty {
+                            ShortsRowSection(
+                                videos: pinnedShorts,
+                                onSelect: { selectVideo($0, from: pinnedShorts) },
+                                accessibilityID: selectedSection.type == .recommended
+                                    ? "recommended.shortsRow"
+                                    : "browse.shortsRow",
+                                loadMore: {
+                                    let allVideos = sectionVM.videoGroups.flatMap(\.videos)
+                                    shortsCountAtTrigger = allVideos.filter(\.isShort).count
+                                    nonShortsCountAtTrigger = allVideos.filter { !$0.isShort }.count
+                                    needsMoreShorts = true
+                                    needsMoreNonShorts = true
+                                    if let last = paginationTrigger {
+                                        sectionVM.loadMoreIfNeeded(lastVideo: last)
+                                    }
+                                }
+                            )
+                        }
+                        #endif
                         ForEach(rowGroups) { group in
                             if let title = group.title, !title.isEmpty {
                                 Text(title)
@@ -796,12 +911,28 @@ public struct HomeView: View {
             let shorts = groupVideos.filter { $0.isShort }
             let idx = shorts.firstIndex(where: { $0.id == video.id }) ?? 0
             shortsPresentation = ShortsPresentation(videos: shorts, startIndex: idx)
+            #elseif os(macOS)
+            (macPlayerCoordinator ?? MacPlayerCoordinator.shared).open(
+                video: video,
+                api: api,
+                settings: store.settings,
+                authToken: auth.accessToken,
+                sapisid: auth.sapisid
+            )
             #else
             selectedVideo = video
             #endif
         } else {
             #if os(iOS)
             playerRouter.open(video: video, api: api)
+            #elseif os(macOS)
+            (macPlayerCoordinator ?? MacPlayerCoordinator.shared).open(
+                video: video,
+                api: api,
+                settings: store.settings,
+                authToken: auth.accessToken,
+                sapisid: auth.sapisid
+            )
             #else
             selectedVideo = video
             #endif

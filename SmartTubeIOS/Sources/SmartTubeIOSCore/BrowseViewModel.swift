@@ -858,6 +858,7 @@ public final class BrowseViewModel {
                     idx < self.subscribedChannels.count
                 else { continue }
                 self.subscribedChannels[idx].thumbnailURL = thumbURL
+                ChannelAvatarStore.shared.record(channelId: channelId, avatarURL: thumbURL)
             }
         }
 

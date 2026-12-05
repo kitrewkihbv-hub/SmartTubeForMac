@@ -1,0 +1,133 @@
+name: Build macOS App & DMG
+
+on:
+  push:
+    branches:
+      - master
+      - main
+      - "arena/**"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    name: Build SmartTube.app (.zip & .dmg)
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select latest Xcode
+        run: |
+          LATEST_XCODE="$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -1)"
+          echo "Using Xcode: $LATEST_XCODE"
+          sudo xcode-select -s "$LATEST_XCODE"
+          xcodebuild -version
+          swift --version
+
+      - name: Cache SwiftPM & Firebase build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm
+            ~/SmartTubeDerivedData/SourcePackages
+          key: macos-spm-v2-${{ runner.os }}-${{ hashFiles('**/Package.resolved', 'SmartTubeIOS/Package.swift') }}
+
+      - name: Run Channel, HLS & Renderer Unit Tests
+        run: |
+          TEST_DIR="$(mktemp -d /tmp/smarttube-core-tests.XXXXXX)"
+          mkdir -p "$TEST_DIR/Sources/SmartTubeIOSCore" "$TEST_DIR/Tests/SmartTubeCoreTests"
+          cp -R SmartTubeIOS/Sources/SmartTubeIOSCore/. "$TEST_DIR/Sources/SmartTubeIOSCore/"
+          cp SmartTubeIOS/Tests/SmartTubeIOSTests/ViewModelTests.swift \
+             SmartTubeIOS/Tests/SmartTubeIOSTests/ChannelViewModelTests.swift \
+             SmartTubeIOS/Tests/SmartTubeIOSTests/VideoPublishAgeParserTests.swift \
+             SmartTubeIOS/Tests/SmartTubeIOSTests/HLSManifestParserTests.swift \
+             "$TEST_DIR/Tests/SmartTubeCoreTests/"
+          cat > "$TEST_DIR/Package.swift" <<'EOF'
+          // swift-tools-version:5.10
+          import PackageDescription
+          let package = Package(
+              name: "SmartTubeCoreTestsPkg",
+              platforms: [.macOS(.v14)],
+              targets: [
+                  .target(name: "SmartTubeIOSCore", path: "Sources/SmartTubeIOSCore", swiftSettings: [.define("ENABLE_DOWNLOADS")]),
+                  .testTarget(name: "SmartTubeCoreTests", dependencies: ["SmartTubeIOSCore"], path: "Tests/SmartTubeCoreTests", swiftSettings: [.define("ENABLE_DOWNLOADS")])
+              ]
+          )
+          EOF
+          if ! swift test --package-path "$TEST_DIR" --filter "ChannelViewModelTests|VideoPublishAgeParserTests|HLSManifestParserTests" > "$TEST_DIR/test.log" 2>&1; then
+            grep -E "error:|✘|failed" "$TEST_DIR/test.log" | head -20 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            cat "$TEST_DIR/test.log"
+            rm -rf "$TEST_DIR"
+            exit 1
+          fi
+          tail -30 "$TEST_DIR/test.log"
+          rm -rf "$TEST_DIR"
+
+      - name: Build SmartTube-macOS.app.zip and SmartTube-macOS.dmg
+        env:
+          SMARTTUBE_DERIVED_DATA: ${{ runner.os == 'macOS' && '~/SmartTubeDerivedData' || '' }}
+        run: SMARTTUBE_DERIVED_DATA="$HOME/SmartTubeDerivedData" ./scripts/build-macos-release.sh
+
+      - name: Smoke-test SmartTube.app startup on macOS
+        run: |
+          SMOKE_DIR="$(mktemp -d /tmp/smarttube-smoke.XXXXXX)"
+          ditto -x -k releases/SmartTube-macOS.app.zip "$SMOKE_DIR"
+          "$SMOKE_DIR/SmartTube.app/Contents/MacOS/SmartTube" &
+          APP_PID=$!
+          sleep 5
+          if ! kill -0 "$APP_PID" 2>/dev/null; then
+            echo "ERROR: SmartTube.app crashed during launch smoke test!" >&2
+            rm -rf "$SMOKE_DIR"
+            exit 1
+          fi
+          echo "Smoke test passed: SmartTube.app (PID $APP_PID) launched cleanly and stayed alive for 5s."
+          kill "$APP_PID" 2>/dev/null || true
+          rm -rf "$SMOKE_DIR"
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: SmartTube-macOS-Release
+          path: |
+            releases/SmartTube-macOS.app.zip
+            releases/SmartTube-macOS.dmg
+            releases/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Publish / Update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v6.3-morphe-macos"
+          TITLE="SmartTube for macOS v6.3 — Native AVPlayer Google Chrome Player + Fixed Browser Launch"
+          NOTES=$'### SmartTube for macOS v6.3\n\n#### Fixed in v6.3\n- **Fixed In-App Google Player Hanging at `0:00 / 0:00` (`MacGooglePlayerViewModel` + `MacGooglePlayerView`):**\n  - Replaced the `WKWebView` `<video>` + `127.0.0.1` loopback shell (which stalled on WebKit `https://` -> `http://127.0.0.1` mixed-content & client `User-Agent` checks) with native hardware-accelerated `AVPlayer` (`PlayerNSLayerView`) + `YTHLSProxyLoader` (`VisionOS` 1080p/720p H.264 HLS & `YouTubeWebViewHLSExtractor` `spc=`/`nSolver`/`poToken`) + `AndroidVR` 1080p/720p `AVMutableComposition` + direct `file://` offline `.mp4` playback.\n  - Built `MacGooglePlayerView` with the Google Chromium HTML5 control bar (`▶ 0:00 / 12:34`, inline hover volume slider, edge-to-edge white timeline scrubber with SponsorBlock markers, Fullscreen, and floating white `⋮` menu with `Download`, `Playback speed`, `Quality` `1080p HD / 720p HD / 480p / 360p`, `Picture in picture`, and `Open in Google Chrome / Browser`).\n- **Fixed External Browser / Safari Launch Hanging on `127.0.0.1`:**\n  - `Open in Google Chrome / Browser` now opens resolved direct `https://...googlevideo.com/videoplayback` progressive MP4 streams directly in Chrome or Safari with zero `127.0.0.1` loopback proxy.\n- **Fixed Empty `"Up Next"` Related Videos:**\n  - Added `VideoPreloadCache` + automatic search fallback when YouTube\x27s unauthenticated `/next` endpoint returns 0 related videos.\n\n#### Install\n- **`SmartTube-macOS.app.zip`** — Unzip and drag `SmartTube.app` into `/Applications` (choose **Replace**).\n- **`SmartTube-macOS.dmg`** — Open the disk image and drag `SmartTube` onto `Applications` (choose **Replace**).\n\n> **First Launch Tip:** After replacing `/Applications/SmartTube.app`, run once if Gatekeeper prompts:\n> ```bash\n> xattr -cr /Applications/SmartTube.app\n> ```'
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              releases/SmartTube-macOS.app.zip \
+              releases/SmartTube-macOS.dmg \
+              releases/SHA256SUMS.txt \
+              --clobber
+          else
+            gh release create "$TAG" \
+              releases/SmartTube-macOS.app.zip \
+              releases/SmartTube-macOS.dmg \
+              releases/SHA256SUMS.txt \
+              --target "${{ github.sha }}" \
+              --title "$TITLE" \
+              --notes "$NOTES"
+          fi
+          for OLD_TAG in "v6.2-morphe-macos" "v6.1-morphe-macos" "v6.0-morphe-macos" "v5.9-morphe-macos" "v5.8-morphe-macos" "v5.7-morphe-macos" "v5.6-morphe-macos" "v5.5-morphe-macos" "v5.4-morphe-macos" "v5.3-morphe-macos" "v5.2-morphe-macos" "v5.1-morphe-macos"; do
+            if gh release view "$OLD_TAG" >/dev/null 2>&1; then
+              gh release upload "$OLD_TAG" \
+                releases/SmartTube-macOS.app.zip \
+                releases/SmartTube-macOS.dmg \
+                releases/SHA256SUMS.txt \
+                --clobber
+            fi
+          done

@@ -400,7 +400,7 @@ extension InnerTubeAPI {
 
                 let id = properties?["commentId"] as? String ?? UUID().uuidString
                 let authorName = author?["displayName"] as? String ?? ""
-                let avatarURL = (author?["avatarThumbnailUrl"] as? String).flatMap { URL(string: $0) }
+                let avatarURL = ChannelAvatarStore.normalizeURL(author?["avatarThumbnailUrl"] as? String)
                 let text = (properties?["content"] as? [String: Any])?["content"] as? String ?? ""
                 let publishedTime = properties?["publishedTime"] as? String ?? ""
                 let toolbarState = properties?["toolbarState"] as? [String: Any]
@@ -431,7 +431,7 @@ extension InnerTubeAPI {
                     let id = cr["commentId"] as? String ?? UUID().uuidString
                     let author = (cr["authorText"] as? [String: Any]).flatMap { extractText($0) } ?? ""
                     let avatarURL = ((cr["authorThumbnail"] as? [String: Any])?["thumbnails"] as? [[String: Any]])?
-                        .last.flatMap { $0["url"] as? String }.flatMap { URL(string: $0) }
+                        .last.flatMap { $0["url"] as? String }.flatMap { ChannelAvatarStore.normalizeURL($0) }
                     let text = (cr["contentText"] as? [String: Any]).flatMap { extractText($0) } ?? ""
                     let likeCount = (cr["voteCount"] as? [String: Any]).flatMap { extractText($0) } ?? ""
                     let publishedTime = (cr["publishedTimeText"] as? [String: Any]).flatMap { extractText($0) } ?? ""

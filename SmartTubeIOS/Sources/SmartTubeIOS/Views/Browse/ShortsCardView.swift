@@ -17,7 +17,8 @@ struct ShortsCardView: View {
     @State private var watchLaterAlert: DownloadAlertItem?
     #if !os(tvOS)
     #if ENABLE_DOWNLOADS
-    @Environment(VideoDownloadService.self) private var downloadService
+    @Environment(VideoDownloadService.self) private var envDownloadService: VideoDownloadService?
+    private var downloadService: VideoDownloadService { envDownloadService ?? .shared }
     #endif
     #endif
 
@@ -30,6 +31,25 @@ struct ShortsCardView: View {
     }
 
     var body: some View {
+        Group {
+            #if os(macOS)
+            Button(action: onTap) {
+                shortsCardContent
+            }
+            .buttonStyle(.plain)
+            .contextMenu { shortsContextMenu }
+            #else
+            shortsCardContent
+                .onTapGesture(perform: onTap)
+                .contextMenu { shortsContextMenu }
+            #endif
+        }
+        .alert(item: $watchLaterAlert) { item in
+            Alert(title: Text(item.title), message: Text(item.message), dismissButton: .default(Text("OK")))
+        }
+    }
+
+    private var shortsCardContent: some View {
         ZStack(alignment: .bottom) {
             ThumbnailFillView(primaryURL: primaryURL, fallbackURLs: video.thumbnailFallbackURLs)
 
@@ -47,7 +67,7 @@ struct ShortsCardView: View {
                     .padding(8)
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .clipShape(RoundedRectangle(cornerRadius: store.settings.resolvedCornerRadius, style: .continuous))
         .overlay(alignment: .bottomTrailing) {
             let dur = video.formattedDuration
             if !dur.isEmpty {
@@ -62,8 +82,10 @@ struct ShortsCardView: View {
             }
         }
         .contentShape(Rectangle())
-        .onTapGesture(perform: onTap)
-        .contextMenu {
+    }
+
+    @ViewBuilder
+    private var shortsContextMenu: some View {
             #if !os(tvOS)
             if let shareURL = video.shareURL {
                 ShareLink(item: shareURL) {
@@ -174,17 +196,23 @@ struct ShortsCardView: View {
             Button {
                 downloadService.download(video: video)
             } label: {
+                #if os(macOS)
+                if DownloadStore.shared.isDownloaded(video.id) {
+                    Label("Re-Download Offline MP4", systemImage: "checkmark.circle.fill")
+                } else if downloadService.state.isActive {
+                    Label("Downloading…", systemImage: AppSymbol.download)
+                } else {
+                    Label("Download for Offline", systemImage: AppSymbol.download)
+                }
+                #else
                 if downloadService.state.isActive {
                     Label("Downloading…", systemImage: AppSymbol.download)
                 } else {
                     Label("Download to Gallery", systemImage: AppSymbol.download)
                 }
+                #endif
             }
             .disabled(downloadService.state.isActive)
             #endif
-        }
-        .alert(item: $watchLaterAlert) { item in
-            Alert(title: Text(item.title), message: Text(item.message), dismissButton: .default(Text("OK")))
-        }
     }
 }

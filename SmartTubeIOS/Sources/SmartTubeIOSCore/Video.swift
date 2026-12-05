@@ -8,6 +8,7 @@ public struct Video: Identifiable, Hashable, Codable, Sendable {
     public var title: String
     public var channelTitle: String
     public var channelId: String?
+    public var channelAvatarURL: URL?
     public var description: String?
     public var thumbnailURL: URL?
     public var duration: TimeInterval?  // seconds
@@ -50,7 +51,7 @@ public struct Video: Identifiable, Hashable, Codable, Sendable {
     public var isDownloaded: Bool { localFileURL != nil }
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, channelTitle, channelId, description, thumbnailURL, duration
+        case id, title, channelTitle, channelId, channelAvatarURL, description, thumbnailURL, duration
         case viewCount, publishedAt, publishedTimeText, isLive, isUpcoming, isShort, hasPortraitThumbnail
         case watchProgress, playlistId, playlistIndex, setVideoId, badges
         case notInterestedToken, dontLikeToken, hideChannelToken
@@ -63,6 +64,7 @@ public struct Video: Identifiable, Hashable, Codable, Sendable {
         title: String,
         channelTitle: String,
         channelId: String? = nil,
+        channelAvatarURL: URL? = nil,
         description: String? = nil,
         thumbnailURL: URL? = nil,
         duration: TimeInterval? = nil,
@@ -86,6 +88,7 @@ public struct Video: Identifiable, Hashable, Codable, Sendable {
         self.title = title
         self.channelTitle = channelTitle
         self.channelId = channelId
+        self.channelAvatarURL = channelAvatarURL
         self.description = description
         self.thumbnailURL = thumbnailURL
         self.duration = duration

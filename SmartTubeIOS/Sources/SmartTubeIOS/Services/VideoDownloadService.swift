@@ -43,11 +43,15 @@ public final class VideoDownloadService {
         }
     }
 
+    public static let shared = VideoDownloadService()
+
     public private(set) var state: DownloadState = .idle
+    public private(set) var activeVideoId: String?
+    public private(set) var activeVideoTitle: String?
 
     // MARK: - Private
 
-    private let api: InnerTubeAPI
+    private var api: InnerTubeAPI
     private var downloadTask: Task<Void, Never>?
 
     #if os(iOS)
@@ -86,10 +90,16 @@ public final class VideoDownloadService {
         self.api = api
     }
 
+    public func configureAPI(_ api: InnerTubeAPI) {
+        self.api = api
+    }
+
     // MARK: - Public
 
     public func download(video: Video) {
         guard !state.isActive else { return }
+        activeVideoId = video.id
+        activeVideoTitle = video.title
         state = .fetching
         #if os(iOS)
         if #available(iOS 16.1, *) {
@@ -102,6 +112,8 @@ public final class VideoDownloadService {
     public func reset() {
         downloadTask?.cancel()
         downloadTask = nil
+        activeVideoId = nil
+        activeVideoTitle = nil
         state = .idle
     }
 
@@ -170,6 +182,10 @@ public final class VideoDownloadService {
 
     private func performDownload(video: Video) async {
         do {
+            #if os(macOS)
+            try await performMacDownload(video: video)
+            return
+            #else
             guard await requestPhotoAddAccess() else {
                 state = .failed("Photo library access is required to save the video")
                 #if os(iOS)
@@ -236,7 +252,10 @@ public final class VideoDownloadService {
             #if os(iOS)
             if #available(iOS 16.1, *) { await endLiveActivity(phase: .done) }
             #endif
+            #endif
         } catch is CancellationError {
+            activeVideoId = nil
+            activeVideoTitle = nil
             state = .idle
             #if os(iOS)
             if #available(iOS 16.1, *) { await endLiveActivity(phase: .failed) }
@@ -260,6 +279,390 @@ public final class VideoDownloadService {
             #endif
         }
     }
+
+    #if os(macOS)
+    /// macOS offline downloader: saves crisp 1080p / 720p HD MP4 directly into `DownloadStore.shared`
+    /// (`~/Documents/SmartTubeDownloads/<videoId>.mp4`) with live byte progress and track validation.
+    private func performMacDownload(video: Video) async throws {
+        state = .fetching
+
+        struct MacDownloadCandidate: @unchecked Sendable {
+            let rank: Int
+            let label: String
+            let ua: String
+            let info: PlayerInfo
+            let allowRqhExempt: Bool
+        }
+
+        // Fetch AndroidVR (1080p/720p HD rqh=1-exempt!), Android, and Web in parallel so we never
+        // stop early at a 360p stream when 1080p/720p HD is available!
+        let resolvedInfos: [MacDownloadCandidate] = await withTaskGroup(of: MacDownloadCandidate?.self) { group in
+            group.addTask { [api] in
+                guard let info = try? await api.fetchPlayerInfoAndroidVR(videoId: video.id) else { return nil }
+                return MacDownloadCandidate(
+                    rank: 0,
+                    label: "AndroidVR",
+                    ua: InnerTubeClients.AndroidVR.userAgent,
+                    info: info,
+                    allowRqhExempt: true
+                )
+            }
+            group.addTask { [api] in
+                guard let info = try? await api.fetchPlayerInfo(videoId: video.id) else { return nil }
+                return MacDownloadCandidate(
+                    rank: 1,
+                    label: "iOS",
+                    ua: InnerTubeClients.iOS.userAgent,
+                    info: info,
+                    allowRqhExempt: false
+                )
+            }
+            group.addTask { [api] in
+                guard let info = try? await api.fetchPlayerInfoAndroid(videoId: video.id) else { return nil }
+                return MacDownloadCandidate(
+                    rank: 2,
+                    label: "Android",
+                    ua: InnerTubeClients.Android.userAgent,
+                    info: info,
+                    allowRqhExempt: false
+                )
+            }
+            group.addTask { [api] in
+                guard let info = try? await api.fetchPlayerInfoForDownload(videoId: video.id) else { return nil }
+                return MacDownloadCandidate(
+                    rank: 3,
+                    label: "Web",
+                    ua: InnerTubeClients.Web.userAgent,
+                    info: info,
+                    allowRqhExempt: false
+                )
+            }
+
+            var list: [MacDownloadCandidate] = []
+            for await item in group {
+                if let item { list.append(item) }
+            }
+            return list.sorted { $0.rank < $1.rank }
+        }
+
+        // 1. Prefer crisp HD H.264 (1080p / 720p) + AAC adaptive lossless passthrough merge
+        for entry in resolvedInfos {
+            if let pair = Self.bestCompatibleAdaptivePair(
+                from: entry.info,
+                allowRqhExempt: entry.allowRqhExempt
+            ) {
+                downloadLog.notice("[macDownload] \(entry.label) HD adaptive merge (\(pair.height)p) for \(video.id)")
+                state = .downloading(progress: 0.02)
+                let vidTemp = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("\(video.id)-mac-vid.mp4")
+                let audTemp = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("\(video.id)-mac-aud.mp4")
+                defer {
+                    try? FileManager.default.removeItem(at: vidTemp)
+                    try? FileManager.default.removeItem(at: audTemp)
+                }
+                if (try? await downloadFileWithProgress(
+                    url: pair.videoURL,
+                    to: vidTemp,
+                    userAgent: entry.ua,
+                    progressRange: 0.02...0.80
+                )) != nil,
+                    (try? await downloadFileWithProgress(
+                        url: pair.audioURL,
+                        to: audTemp,
+                        userAgent: entry.ua,
+                        progressRange: 0.80...0.94
+                    )) != nil
+                {
+                    state = .saving
+                    if let merged = try? await muxDownloadedFiles(
+                        videoFile: vidTemp,
+                        audioFile: audTemp,
+                        videoId: video.id
+                    ),
+                        await Self.isValidPlayableMP4(merged)
+                    {
+                        let enriched = Self.enrichedMetadataVideo(base: video, info: entry.info)
+                        storeInDownloadStore(video: enriched, mergedFileURL: merged)
+                        try? FileManager.default.removeItem(at: merged)
+                        state = .done
+                        return
+                    }
+                }
+            }
+        }
+
+        // 2. Fallback: direct muxed MP4 stream (validated to ensure real video track, never a text redirect)
+        for entry in resolvedInfos {
+            if let muxedURL = entry.info.bestMuxedDownloadURL,
+                !muxedURL.absoluteString.contains("c=TVHTML5")
+            {
+                downloadLog.notice("[macDownload] \(entry.label) muxed MP4 fallback for \(video.id)")
+                let rawTemp = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("\(video.id)-mac-muxed.mp4")
+                defer { try? FileManager.default.removeItem(at: rawTemp) }
+                if (try? await downloadFileWithProgress(
+                    url: muxedURL,
+                    to: rawTemp,
+                    userAgent: entry.ua,
+                    progressRange: 0.05...0.95
+                )) != nil {
+                    state = .saving
+                    let finalTemp = (try? await passthroughRemux(
+                        inputURL: rawTemp,
+                        videoId: video.id,
+                        suffix: "mac"
+                    )) ?? rawTemp
+                    if await Self.isValidPlayableMP4(finalTemp) {
+                        let enriched = Self.enrichedMetadataVideo(base: video, info: entry.info)
+                        storeInDownloadStore(video: enriched, mergedFileURL: finalTemp)
+                        if finalTemp != rawTemp {
+                            try? FileManager.default.removeItem(at: finalTemp)
+                        }
+                        state = .done
+                        return
+                    }
+                    if finalTemp != rawTemp {
+                        try? FileManager.default.removeItem(at: finalTemp)
+                    }
+                }
+            }
+        }
+
+        throw NSError(
+            domain: "SmartTubeDownload",
+            code: -1,
+            userInfo: [NSLocalizedDescriptionKey: "No downloadable MP4 stream was available for this video."]
+        )
+    }
+
+    private static func bestCompatibleAdaptivePair(
+        from info: PlayerInfo,
+        allowRqhExempt: Bool = false
+    ) -> (videoURL: URL, audioURL: URL, height: Int)? {
+        guard !info.containsSabrFormats else { return nil }
+        if info.containsRqhAdaptiveFormats && !allowRqhExempt { return nil }
+        let audioCandidates = info.formats.filter {
+            $0.mimeType.hasPrefix("audio/mp4") && $0.url != nil
+        }.sorted { ($0.bitrate ?? 0) > ($1.bitrate ?? 0) }
+        guard let bestAudioURL = audioCandidates.first?.url else { return nil }
+
+        // Prefer H.264 (avc1) 1080p / 720p HD for universal MP4 container compatibility & fast muxing
+        let videoOnly = info.formats.filter {
+            $0.mimeType.hasPrefix("video/mp4") && !$0.mimeType.contains(", ") && $0.url != nil
+        }
+        let h264HD = videoOnly
+            .filter { $0.mimeType.contains("avc1") && $0.height >= 480 && $0.height <= 1080 }
+            .sorted { ($0.height, $0.bitrate ?? 0) > ($1.height, $1.bitrate ?? 0) }
+        if let top = h264HD.first, let vURL = top.url {
+            return (vURL, bestAudioURL, top.height)
+        }
+        let anyMP4 = videoOnly
+            .filter { !$0.mimeType.contains("av01") && $0.height >= 480 && $0.height <= 1080 }
+            .sorted { ($0.height, $0.bitrate ?? 0) > ($1.height, $1.bitrate ?? 0) }
+        if let top = anyMP4.first, let vURL = top.url {
+            return (vURL, bestAudioURL, top.height)
+        }
+        return nil
+    }
+
+    private nonisolated static func isValidPlayableMP4(_ fileURL: URL) async -> Bool {
+        let size = (try? FileManager.default.attributesOfItem(atPath: fileURL.path)[.size] as? Int64) ?? 0
+        guard size >= 8_192 else { return false }
+        let asset = AVURLAsset(url: fileURL)
+        let videoTracks = (try? await asset.loadTracks(withMediaType: .video)) ?? []
+        return !videoTracks.isEmpty
+    }
+
+    private static func enrichedMetadataVideo(base: Video, info: PlayerInfo) -> Video {
+        var v = base
+        if v.title.isEmpty && !info.video.title.isEmpty { v.title = info.video.title }
+        if v.channelTitle.isEmpty && !info.video.channelTitle.isEmpty { v.channelTitle = info.video.channelTitle }
+        if v.thumbnailURL == nil { v.thumbnailURL = info.video.thumbnailURL }
+        if (v.duration ?? 0) <= 0, let d = info.video.duration, d > 0 { v.duration = d }
+        return v
+    }
+
+    private nonisolated static func strippingAlrParameter(_ url: URL) -> URL {
+        guard var comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+            let items = comps.queryItems,
+            items.contains(where: { $0.name == "alr" })
+        else { return url }
+        comps.queryItems = items.filter { $0.name != "alr" }
+        return comps.url ?? url
+    }
+
+    private func downloadFileWithProgress(
+        url: URL,
+        to destURL: URL,
+        userAgent: String,
+        progressRange: ClosedRange<Double>,
+        redirectDepth: Int = 0
+    ) async throws -> URL {
+        // IMPORTANT: Do NOT append `alr=yes`! On googlevideo.com, `alr=yes` returns a 200 OK
+        // `text/plain` body containing a redirect URL string instead of MP4 media bytes!
+        var req = URLRequest(url: Self.strippingAlrParameter(url))
+        req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue("*/*", forHTTPHeaderField: "Accept")
+        req.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+
+        let (bytes, response) = try await Self.cdnSession.bytes(for: req)
+        let http = response as? HTTPURLResponse
+        let status = http?.statusCode ?? 200
+        guard (200..<300).contains(status) else {
+            throw URLError(.badServerResponse)
+        }
+
+        let contentType = (http?.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+        if contentType.hasPrefix("text/plain"), redirectDepth < 3 {
+            var textData = Data()
+            for try await b in bytes {
+                textData.append(b)
+                if textData.count > 4096 { break }
+            }
+            if let nextStr = String(data: textData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                nextStr.hasPrefix("https://"),
+                let nextURL = URL(string: nextStr)
+            {
+                return try await downloadFileWithProgress(
+                    url: nextURL,
+                    to: destURL,
+                    userAgent: userAgent,
+                    progressRange: progressRange,
+                    redirectDepth: redirectDepth + 1
+                )
+            }
+            throw URLError(.cannotDecodeContentData)
+        }
+
+        let expected = response.expectedContentLength
+        try? FileManager.default.removeItem(at: destURL)
+        FileManager.default.createFile(atPath: destURL.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: destURL)
+        defer { try? handle.close() }
+
+        var buffer = Data()
+        buffer.reserveCapacity(131_072)
+        var received: Int64 = 0
+        var lastReported: Double = progressRange.lowerBound
+
+        for try await byte in bytes {
+            try Task.checkCancellation()
+            buffer.append(byte)
+            if buffer.count >= 131_072 {
+                try handle.write(contentsOf: buffer)
+                received += Int64(buffer.count)
+                buffer.removeAll(keepingCapacity: true)
+                if expected > 0 {
+                    let frac = min(1.0, max(0.0, Double(received) / Double(expected)))
+                    let mapped = progressRange.lowerBound + frac * (progressRange.upperBound - progressRange.lowerBound)
+                    if mapped - lastReported >= 0.02 {
+                        lastReported = mapped
+                        state = .downloading(progress: mapped)
+                    }
+                }
+            }
+        }
+        if !buffer.isEmpty {
+            try handle.write(contentsOf: buffer)
+            received += Int64(buffer.count)
+        }
+        guard received >= 8_192 else {
+            throw URLError(.zeroByteResource)
+        }
+        state = .downloading(progress: progressRange.upperBound)
+        return destURL
+    }
+
+    private nonisolated func muxDownloadedFiles(
+        videoFile: URL,
+        audioFile: URL,
+        videoId: String
+    ) async throws -> URL {
+        let destURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(videoId)-mac-merged.mp4")
+        try? FileManager.default.removeItem(at: destURL)
+
+        let videoAsset = AVURLAsset(url: videoFile)
+        let audioAsset = AVURLAsset(url: audioFile)
+        guard let videoTrackSrc = try await videoAsset.loadTracks(withMediaType: .video).first,
+            let audioTrackSrc = try await audioAsset.loadTracks(withMediaType: .audio).first,
+            let videoFmt = try await videoTrackSrc.load(.formatDescriptions).first,
+            let audioFmt = try await audioTrackSrc.load(.formatDescriptions).first
+        else {
+            throw URLError(.badServerResponse)
+        }
+
+        let writer = try AVAssetWriter(outputURL: destURL, fileType: .mp4)
+        let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: nil, sourceFormatHint: videoFmt)
+        let audioInput = AVAssetWriterInput(mediaType: .audio, outputSettings: nil, sourceFormatHint: audioFmt)
+        videoInput.expectsMediaDataInRealTime = false
+        audioInput.expectsMediaDataInRealTime = false
+        writer.add(videoInput)
+        writer.add(audioInput)
+
+        let videoReader = try AVAssetReader(asset: videoAsset)
+        let audioReader = try AVAssetReader(asset: audioAsset)
+        let videoOut = AVAssetReaderTrackOutput(track: videoTrackSrc, outputSettings: nil)
+        let audioOut = AVAssetReaderTrackOutput(track: audioTrackSrc, outputSettings: nil)
+        videoOut.alwaysCopiesSampleData = false
+        audioOut.alwaysCopiesSampleData = false
+        videoReader.add(videoOut)
+        audioReader.add(audioOut)
+
+        writer.startWriting()
+        videoReader.startReading()
+        audioReader.startReading()
+        writer.startSession(atSourceTime: .zero)
+
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            let group = DispatchGroup()
+            let queue = DispatchQueue(label: "com.smarttube.macmerge", qos: .userInitiated)
+            nonisolated(unsafe) let videoInput = videoInput
+            nonisolated(unsafe) let videoOut = videoOut
+            nonisolated(unsafe) let audioInput = audioInput
+            nonisolated(unsafe) let audioOut = audioOut
+            nonisolated(unsafe) let writer = writer
+
+            group.enter()
+            videoInput.requestMediaDataWhenReady(on: queue) {
+                while videoInput.isReadyForMoreMediaData {
+                    if let buf = videoOut.copyNextSampleBuffer() {
+                        videoInput.append(buf)
+                    } else {
+                        videoInput.markAsFinished()
+                        group.leave()
+                        return
+                    }
+                }
+            }
+
+            group.enter()
+            audioInput.requestMediaDataWhenReady(on: queue) {
+                while audioInput.isReadyForMoreMediaData {
+                    if let buf = audioOut.copyNextSampleBuffer() {
+                        audioInput.append(buf)
+                    } else {
+                        audioInput.markAsFinished()
+                        group.leave()
+                        return
+                    }
+                }
+            }
+
+            group.notify(queue: queue) {
+                writer.finishWriting {
+                    if let err = writer.error {
+                        cont.resume(throwing: err)
+                    } else {
+                        cont.resume()
+                    }
+                }
+            }
+        }
+        return destURL
+    }
+    #endif
 
     /// Tries Web client then Android client for a direct muxed MP4 download.
     /// Returns the temp file URL on success, nil if no muxed stream could be found.

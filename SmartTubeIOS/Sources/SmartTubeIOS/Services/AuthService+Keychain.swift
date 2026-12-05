@@ -11,6 +11,9 @@ extension AuthService {
         let expiry = tokenExpiry
         let name = accountName
         let avatar = accountAvatarURL
+        let currentSapisid = sapisid
+        let currentPageId = activePageId
+        syncCurrentSessionToVault()
         Task {
             await tokenManager.setToken(
                 access: access,
@@ -19,10 +22,14 @@ extension AuthService {
                 accountName: name,
                 avatarURL: avatar
             )
+            await tokenManager.setSAPISID(currentSapisid)
+            await tokenManager.setPageId(currentPageId)
         }
     }
 
     func loadFromKeychain() {
+        savedAccounts = SavedAccountStore.loadAccounts()
+        activeAccountId = SavedAccountStore.loadActiveAccountId()
         let snap = tokenManager.initialSnapshot
         accessToken = snap.accessToken
         refreshToken = snap.refreshToken
@@ -32,6 +39,14 @@ extension AuthService {
         sapisid = snap.sapisid
         activePageId = snap.pageId
         ActiveChannel.shared.set(pageId: snap.pageId)
+        // Restore cached channels for the active saved account so channel switching works immediately on cold launch.
+        if let activeId = activeAccountId,
+            let matched = savedAccounts.first(where: { $0.id == activeId }),
+            !matched.channels.isEmpty
+        {
+            channels = matched.channels
+            gaiaId = matched.gaiaId
+        }
         // If the stored access token has already expired, clear it so that
         // view observers (e.g. HomeView.task(id: auth.accessToken)) don't fire
         // API requests with a stale token. scheduleProactiveRefresh() will
@@ -40,7 +55,10 @@ extension AuthService {
             accessToken = nil
         }
         isSignedIn = accessToken != nil || refreshToken != nil
-        if isSignedIn { scheduleProactiveRefresh() }
+        if isSignedIn {
+            syncCurrentSessionToVault()
+            scheduleProactiveRefresh()
+        }
         // If signed in but no SAPISID, attempt to obtain it in the background.
         // Trigger even when accessToken is nil (expired) — fetchYouTubeWebCookies
         // calls validAccessToken() which refreshes the token if needed before
