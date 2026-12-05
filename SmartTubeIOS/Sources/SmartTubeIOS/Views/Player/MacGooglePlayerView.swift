@@ -111,8 +111,15 @@ struct MacGooglePlayerView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
 
-            // 3b. Subtitles / Closed Captions Overlay
-            if let cueText = vm.captionsManager.currentCaptionCue?.text, !cueText.isEmpty {
+            // 3b. Subtitles / Closed Captions Overlay (YouTube-style word-by-word reveal)
+            if let cue = vm.captionsManager.currentCaptionCue, !cue.text.isEmpty {
+                let words = cue.text.split(separator: " ", omittingEmptySubsequences: true)
+                let duration = max(cue.endTime - cue.startTime, 0.25)
+                let elapsed = max(0, vm.currentTime - cue.startTime)
+                let progress = min(1.0, elapsed / (duration * 0.85))
+                let visibleCount = max(1, Int(ceil(Double(words.count) * progress)))
+                let displayedText = words.prefix(visibleCount).joined(separator: " ")
+
                 let baseSize: CGFloat = switch vm.settings.subtitleFontSize {
                 case "Small": isFullscreen ? 16 : 13
                 case "Large": isFullscreen ? 26 : 19
@@ -131,16 +138,17 @@ struct MacGooglePlayerView: View {
                 }
                 VStack {
                     Spacer()
-                    Text(cueText)
-                        .font(.system(size: baseSize, weight: .semibold))
+                    Text(displayedText)
+                        .font(.system(size: baseSize, weight: .medium))
                         .foregroundStyle(textColor)
-                        .shadow(color: .black.opacity(0.9), radius: 2, x: 0, y: 1)
+                        .shadow(color: .black.opacity(0.95), radius: 1.5, x: 0, y: 1)
                         .multilineTextAlignment(.center)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 6)
+                        .lineLimit(3)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
                         .background(
                             Color.black.opacity(bgOpacity),
-                            in: RoundedRectangle(cornerRadius: 6)
+                            in: RoundedRectangle(cornerRadius: 4)
                         )
                         .padding(.horizontal, 32)
                         .padding(.bottom, controlsVisible ? 74 : 24)

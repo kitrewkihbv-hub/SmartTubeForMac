@@ -457,7 +457,7 @@ public final class MacGooglePlayerViewModel {
     // MARK: - Observer Wiring
 
     private func setupPlayerObservers() {
-        let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
+        let interval = CMTime(seconds: 0.1, preferredTimescale: 600)
         timeObserverToken = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             MainActor.assumeIsolated {
                 guard let self, !self.isStopped else { return }
