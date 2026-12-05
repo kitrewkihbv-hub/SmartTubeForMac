@@ -35,6 +35,8 @@ struct MacGooglePlayerView: View {
     @State private var dragScrubSeconds: Double = 0
     @State private var hideControlsTask: Task<Void, Never>?
     @State private var keyMonitor: Any?
+    @State private var showTranscript: Bool = false
+    @State private var transcriptSearch: String = ""
 
     private static let speedChoices: [(Double, String)] = [
         (0.25, "0.25x"),
@@ -146,6 +148,18 @@ struct MacGooglePlayerView: View {
                 .allowsHitTesting(false)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .zIndex(25)
+            }
+
+            // 3c. Searchable Transcript Panel
+            if showTranscript {
+                HStack {
+                    Spacer()
+                    googleTranscriptPanel
+                        .padding(.trailing, 14)
+                        .padding(.vertical, 14)
+                        .padding(.bottom, controlsVisible ? 58 : 0)
+                }
+                .zIndex(28)
             }
 
             // 4. Floating Google Chrome White `⋮` Popup Card
@@ -418,6 +432,74 @@ struct MacGooglePlayerView: View {
         .frame(height: 16)
     }
 
+    private var googleTranscriptPanel: some View {
+        let cues = vm.captionsManager.captionCues
+        let query = transcriptSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let filtered = query.isEmpty ? cues : cues.filter { $0.text.lowercased().contains(query) }
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Transcript")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
+                Spacer()
+                Button {
+                    showTranscript = false
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 14))
+                        .foregroundStyle(.white.opacity(0.7))
+                }
+                .buttonStyle(.plain)
+            }
+            TextField("Search subtitles...", text: $transcriptSearch)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 12))
+            if filtered.isEmpty {
+                Text(cues.isEmpty ? "Select a subtitle track first." : "No matching lines.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.65))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 4) {
+                        ForEach(filtered) { cue in
+                            let isCurrent = vm.captionsManager.currentCaptionCue?.id == cue.id
+                            Button {
+                                vm.seek(to: cue.startTime)
+                            } label: {
+                                HStack(alignment: .top, spacing: 8) {
+                                    Text(Self.formatTimestamp(cue.startTime))
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundStyle(.white.opacity(0.6))
+                                    Text(cue.text)
+                                        .font(.system(size: 12, weight: isCurrent ? .semibold : .regular))
+                                        .foregroundStyle(isCurrent ? .yellow : .white)
+                                        .multilineTextAlignment(.leading)
+                                    Spacer(minLength: 0)
+                                }
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 4)
+                                .background(
+                                    isCurrent ? Color.white.opacity(0.14) : Color.clear,
+                                    in: RoundedRectangle(cornerRadius: 5)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(12)
+        .frame(width: 280)
+        .frame(maxHeight: 340)
+        .background(.black.opacity(0.84), in: RoundedRectangle(cornerRadius: 12))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(.white.opacity(0.15), lineWidth: 1)
+        )
+    }
+
     // MARK: - Google Chrome White Floating `⋮` Overflow Menu
 
     private var googleOverflowMenuCard: some View {
@@ -525,6 +607,15 @@ struct MacGooglePlayerView: View {
                     showChevron: true
                 ) {
                     popupPage = .subtitleStyle
+                }
+                GoogleMenuRowButton(
+                    icon: "text.magnifyingglass",
+                    title: "Transcript & Search",
+                    trailingText: showTranscript ? "On" : "Off",
+                    showChevron: false
+                ) {
+                    showTranscript.toggle()
+                    popupPage = .none
                 }
                 Divider().background(Color.black.opacity(0.08))
                 GoogleMenuCheckRow(
