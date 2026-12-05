@@ -978,6 +978,7 @@ public struct TOSPlayerView: View {
 #if os(macOS)
 final class WebPlayerHostNSView: NSView {
     weak var hostedWebView: WKWebView?
+    private(set) var relinquished = false
     var onWindowReady: (() -> Void)?
     private var lastDispatchedSize: CGSize = .zero
 
@@ -994,6 +995,7 @@ final class WebPlayerHostNSView: NSView {
     }
 
     func claim(_ webView: WKWebView) {
+        guard !relinquished else { return }
         clipsToBounds = true
         layer?.masksToBounds = true
         hostedWebView = webView
@@ -1005,6 +1007,7 @@ final class WebPlayerHostNSView: NSView {
             // another runloop. Revoke its ownership before transplanting so its
             // delayed window callbacks cannot steal the player back.
             if let previous = webView.superview as? WebPlayerHostNSView {
+                previous.relinquished = true
                 previous.hostedWebView = nil
                 previous.onWindowReady = nil
             }
@@ -1099,6 +1102,7 @@ struct YouTubeWebPlayerView: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: WebPlayerHostNSView, context: Context) {
+        guard !nsView.relinquished else { return }
         _ = reattachToken
         nsView.hostedWebView = webView
         nsView.onWindowReady = onWindowReady

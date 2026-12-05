@@ -145,7 +145,7 @@ struct ChannelViewModelTests {
 }
 
 @Suite("Channel search popularity")
-struct ChannelSearchPopularityTests {
+struct ChannelViewModelTestsPopularity {
     @Test("abbreviated counts sort by numeric popularity, not display text")
     func counts() {
         #expect(InnerTubeAPI.subscriberPopularity("1.2M subscribers") == 1_200_000)
