@@ -435,7 +435,7 @@ struct MacGooglePlayerView: View {
         if let cue = vm.captionsManager.currentCaptionCue, !cue.text.isEmpty {
             VStack {
                 Spacer()
-                Text(revealedSubtitleText(for: cue))
+                Text(cue.text)
                     .font(.system(size: subtitleFontSize, weight: .medium))
                     .foregroundStyle(subtitleColor)
                     .shadow(color: .black.opacity(0.95), radius: 1.5, x: 0, y: 1)
