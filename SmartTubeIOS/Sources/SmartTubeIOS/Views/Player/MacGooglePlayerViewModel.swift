@@ -144,7 +144,7 @@ public final class MacGooglePlayerViewModel {
     // MARK: - Private State
 
     private let api: InnerTubeAPI
-    private var settings: AppSettings
+    var settings: AppSettings
     private let sponsorService = SponsorBlockService()
     private var skippedSegmentIDs: Set<UUID> = []
     private var undoSkipTargetTime: Double?
