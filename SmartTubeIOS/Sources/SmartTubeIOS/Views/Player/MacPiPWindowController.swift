@@ -80,6 +80,7 @@ final class MacPiPWindowController: NSObject, NSWindowDelegate {
                 }
             )
         )
+        contentView.sizingOptions = []
         contentView.wantsLayer = true
         contentView.layer?.isOpaque = true
         contentView.layer?.backgroundColor = NSColor.black.cgColor
