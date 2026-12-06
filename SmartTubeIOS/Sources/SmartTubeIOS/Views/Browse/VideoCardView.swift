@@ -42,6 +42,7 @@ public struct VideoCardView: View {
     @Environment(MacPlayerCoordinator.self) private var macPlayerCoordinator: MacPlayerCoordinator?
     #endif
     @State private var localProgress: Double?
+    @State private var isOpeningChannel = false
     @State private var watchLaterAlert: DownloadAlertItem?
     @State private var playlistPickerMode: PlaylistPickerSheet.Mode?
     /// Index into `video.thumbnailFallbackURLs`. -1 = use primary `thumbnailURL`.
@@ -398,9 +399,46 @@ public struct VideoCardView: View {
     }
 
     private func openCardChannel() {
-        guard let channelId = video.channelId, !channelId.isEmpty else { return }
-        NotificationCenter.default.post(name: .openChannel, object: nil,
-            userInfo: ["channelId": channelId, "channelTitle": video.channelTitle])
+        guard !isOpeningChannel else { return }
+        isOpeningChannel = true
+        Task { @MainActor in
+            defer { isOpeningChannel = false }
+            do {
+                // TV/Home feeds can omit the owner link. Resolve from this
+                // video's owner metadata, never a name search (names aren't unique).
+                var channelId = video.channelId
+                if channelId?.isEmpty != false {
+                    channelId = try await api.fetchWatchDetails(videoId: video.id).channelId
+                }
+                guard let channelId, !channelId.isEmpty else {
+                    watchLaterAlert = DownloadAlertItem(title: "Channel unavailable", message: "YouTube did not return this video's channel. Please try again later.")
+                    return
+                }
+                NotificationCenter.default.post(name: .openChannel, object: nil,
+                    userInfo: ["channelId": channelId, "channelTitle": video.channelTitle])
+            } catch {
+                watchLaterAlert = DownloadAlertItem(title: "Could not open channel", message: error.localizedDescription)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func channelAvatar(size: CGFloat) -> some View {
+        #if os(macOS)
+        Button(action: openCardChannel) {
+            ChannelAvatarView(channelId: video.channelId, channelTitle: video.channelTitle,
+                avatarURL: video.channelAvatarURL, size: size)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(isOpeningChannel)
+        .accessibilityLabel("Open channel: \(video.channelTitle)")
+        .accessibilityIdentifier("video.card.channelAvatar")
+        #else
+        ChannelAvatarView(channelId: video.channelId, channelTitle: video.channelTitle,
+            avatarURL: video.channelAvatarURL, size: size)
+            .highPriorityGesture(TapGesture().onEnded { openCardChannel() })
+        #endif
     }
 
     // MARK: - Body
@@ -518,13 +556,7 @@ public struct VideoCardView: View {
                 if !store.settings.hideChannelAvatarInFeed
                     && (!video.channelTitle.isEmpty || video.channelAvatarURL != nil || video.channelId != nil)
                 {
-                    ChannelAvatarView(
-                        channelId: video.channelId,
-                        channelTitle: video.channelTitle,
-                        avatarURL: video.channelAvatarURL,
-                        size: 32
-                    )
-                    .highPriorityGesture(TapGesture().onEnded { openCardChannel() })
+                    channelAvatar(size: 32)
                     .padding(.top, 2)
                 }
 
@@ -534,25 +566,20 @@ public struct VideoCardView: View {
                         .lineLimit(2, reservesSpace: true)
                         .accessibilityIdentifier("video.card.title")
                     #if os(macOS)
+                    Button(action: openCardChannel) {
                     Text(video.channelTitle)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
-                        .highPriorityGesture(TapGesture().onEnded { openCardChannel() })
                         .accessibilityIdentifier("video.card.channelName")
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isOpeningChannel)
                     #else
                     Text(video.channelTitle)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
-                        .onTapGesture {
-                            guard let channelId = video.channelId, !channelId.isEmpty else { return }
-                            NotificationCenter.default.post(
-                                name: .openChannel,
-                                object: nil,
-                                userInfo: ["channelId": channelId, "channelTitle": video.channelTitle]
-                            )
-                        }
                         .highPriorityGesture(TapGesture().onEnded { openCardChannel() })
                         .accessibilityIdentifier("video.card.channelName")
                     #endif
@@ -613,34 +640,23 @@ public struct VideoCardView: View {
                     if !store.settings.hideChannelAvatarInFeed
                         && (!video.channelTitle.isEmpty || video.channelAvatarURL != nil || video.channelId != nil)
                     {
-                        ChannelAvatarView(
-                            channelId: video.channelId,
-                            channelTitle: video.channelTitle,
-                            avatarURL: video.channelAvatarURL,
-                            size: 18
-                        )
-                        .highPriorityGesture(TapGesture().onEnded { openCardChannel() })
+                        channelAvatar(size: 18)
                     }
                     #if os(macOS)
+                    Button(action: openCardChannel) {
                     Text(video.channelTitle)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
-                        .highPriorityGesture(TapGesture().onEnded { openCardChannel() })
                         .accessibilityIdentifier("video.card.channelName")
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isOpeningChannel)
                     #else
                     Text(video.channelTitle)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
-                        .onTapGesture {
-                            guard let channelId = video.channelId, !channelId.isEmpty else { return }
-                            NotificationCenter.default.post(
-                                name: .openChannel,
-                                object: nil,
-                                userInfo: ["channelId": channelId, "channelTitle": video.channelTitle]
-                            )
-                        }
                         .highPriorityGesture(TapGesture().onEnded { openCardChannel() })
                         .accessibilityIdentifier("video.card.channelName")
                     #endif

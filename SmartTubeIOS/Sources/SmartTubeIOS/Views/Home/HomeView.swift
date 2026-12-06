@@ -129,6 +129,10 @@ public struct HomeView: View {
                     PlaylistView(playlistId: stub.id, playlistTitle: stub.title, api: api)
                     #endif
                 }
+                #if os(tvOS)
+            .focusSection()
+            #endif
+        }
                 .navigationDestination(item: $channelDestination) { dest in
                     #if os(macOS)
                     ChannelView(channelId: dest.channelId)
@@ -137,10 +141,6 @@ public struct HomeView: View {
                     ChannelView(channelId: dest.channelId)
                     #endif
                 }
-                #if os(tvOS)
-            .focusSection()
-            #endif
-        }
         #if os(iOS)
         // Player cover is centralised in MainTabView; deep-link handled there too.
         .toolbar(.hidden, for: .navigationBar)

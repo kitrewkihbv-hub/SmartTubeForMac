@@ -14,6 +14,12 @@ public struct SearchView: View {
     @State private var selectedVideo: Video?
     @State private var channelDestination: ChannelDestination?
     @State private var showFilterSheet = false
+    @State private var resultTab: SearchResultTab = .videos
+
+    private enum SearchResultTab: String, CaseIterable {
+        case videos = "Videos"
+        case channels = "Channels"
+    }
     @FocusState private var isSearchFocused: Bool
     #if os(iOS)
     @Environment(PlayerRouter.self) private var playerRouter
@@ -35,6 +41,15 @@ public struct SearchView: View {
             if !vm.query.isEmpty {
                 filterChipsRow
             }
+            Picker("Search results", selection: $resultTab) {
+                ForEach(SearchResultTab.allCases, id: \.self) { tab in
+                    Text(tab.rawValue).tag(tab)
+                }
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal)
+            .padding(.vertical, 8)
+            .accessibilityIdentifier("search.resultTabs")
             Group {
                 #if os(tvOS)
                 if vm.isLoading || !vm.results.isEmpty || !vm.channelResults.isEmpty {
@@ -230,7 +245,7 @@ public struct SearchView: View {
             if vm.isLoading && vm.results.isEmpty {
                 ProgressView().frame(maxWidth: .infinity).padding()
             }
-            if !vm.channelResults.isEmpty {
+            if resultTab == .channels && !vm.channelResults.isEmpty {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Channels · Most subscribers first").font(.headline)
                     ForEach(vm.channelResults) { channel in
@@ -251,6 +266,7 @@ public struct SearchView: View {
                     }
                 }.padding()
             }
+            if resultTab == .videos {
             VideoGridSection(
                 videos: displayResults,
                 onSelect: { video in
@@ -276,6 +292,10 @@ public struct SearchView: View {
                 },
                 loadMore: vm.loadMore
             )
+            }
+            if resultTab == .channels && vm.channelResults.isEmpty && !vm.isLoading {
+                Text("No matching channels").foregroundStyle(.secondary).padding()
+            }
             if vm.isLoading && !vm.results.isEmpty {
                 ProgressView().frame(maxWidth: .infinity).padding()
             }
