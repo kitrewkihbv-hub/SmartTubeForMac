@@ -100,11 +100,22 @@ public struct MacAppBackgroundView: View {
     }
 
     private var customImageView: some View {
-        Image(nsImage: NSImage(contentsOf: MacBackgroundManager.shared.customImageURL!)!)
-            .resizable()
-            .scaledToFill()
-            .overlay(Color.black.opacity(dimming))
-            .blur(radius: blur)
+        // scaledToFill draws beyond its proposed bounds unless explicitly clipped.
+        // Keep the wallpaper's intrinsic image size out of the page's layout.
+        GeometryReader { geometry in
+            if let url = MacBackgroundManager.shared.customImageURL,
+                let image = NSImage(contentsOf: url)
+            {
+                Image(nsImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: geometry.size.width, height: geometry.size.height)
+                    .overlay(Color.black.opacity(dimming))
+                    .blur(radius: blur)
+            }
+        }
+        .clipped()
+        .allowsHitTesting(false)
     }
 
     private var presetView: some View {

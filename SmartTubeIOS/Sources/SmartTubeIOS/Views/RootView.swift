@@ -572,6 +572,10 @@ struct MainSidebarView: View {
                         miniPlayer(in: detailGeo.size)
                     }
                 }
+                // NavigationStack/ScrollView and fill-mode wallpapers must stay
+                // inside the page, never paint over the persistent search bar.
+                .frame(width: detailGeo.size.width, height: detailGeo.size.height)
+                .clipped()
             }
         }
         .ignoresSafeArea(playerCoordinator.isFullWindowCinema ? .all : [])
