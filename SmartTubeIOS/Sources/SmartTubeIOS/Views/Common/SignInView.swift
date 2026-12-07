@@ -59,6 +59,11 @@ public struct SignInView: View {
         .onChange(of: auth.isSignedIn) { _, signedIn in
             if signedIn { dismiss() }
         }
+        .onDisappear {
+            if !auth.isSignedIn {
+                auth.cancelSignIn()
+            }
+        }
         #endif
     }
 

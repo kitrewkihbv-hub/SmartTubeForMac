@@ -27,6 +27,9 @@ public struct ChannelView: View {
     @Environment(\.isLandscapeLayout) private var isLandscapeLayout
     #if os(iOS)
     @Environment(PlayerRouter.self) private var playerRouter
+    #elseif os(macOS)
+    @Environment(\.dismiss) private var dismiss
+    @Environment(MacPlayerCoordinator.self) private var macPlayerCoordinator: MacPlayerCoordinator?
     #endif
 
     public init(channelId: String) {
@@ -54,17 +57,21 @@ public struct ChannelView: View {
             PlayerView(video: video, api: api)
         }
         #endif
-        #if os(macOS)
-        .navigationDestination(item: $selectedVideo) { video in
-            PlayerView(video: video, api: api)
-        }
-        #endif
         .navigationDestination(item: $channelDestination) { dest in
+            #if os(macOS)
             ChannelView(channelId: dest.channelId)
+                .environment(macPlayerCoordinator ?? MacPlayerCoordinator.shared)
+            #else
+            ChannelView(channelId: dest.channelId)
+            #endif
         }
         .onReceive(NotificationCenter.default.publisher(for: .openChannel)) { note in
-            guard let channelId = note.userInfo?["channelId"] as? String, !channelId.isEmpty else { return }
-            channelDestination = ChannelDestination(channelId: channelId)
+            guard let nextChannelId = note.userInfo?["channelId"] as? String,
+                !nextChannelId.isEmpty,
+                nextChannelId != channelId,
+                nextChannelId != vm.channel?.id
+            else { return }
+            channelDestination = ChannelDestination(channelId: nextChannelId)
         }
         #if !os(macOS)
         .fullScreenCover(item: $shortsPresentation) { target in
@@ -113,7 +120,7 @@ public struct ChannelView: View {
 
     private var content: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 0) {
                 // Channel header
                 if let channel = vm.channel {
                     channelHeader(channel)
@@ -158,6 +165,13 @@ public struct ChannelView: View {
     // MARK: - Grid layouts
 
     private func videosGrid(_ videos: [Video]) -> some View {
+        #if os(macOS)
+        VideoGridSection(
+            videos: videos,
+            onSelect: { video in openChannelVideoOnMac(video, from: videos) },
+            loadMore: { vm.loadMore() }
+        )
+        #else
         let compact = store.settings.compactThumbnails
         return Group {
             if compact {
@@ -230,15 +244,28 @@ public struct ChannelView: View {
                 #endif
             }
         }
+        #endif
     }
 
     private func shortsGrid(_ videos: [Video]) -> some View {
         let columns = [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
         return LazyVGrid(columns: columns, spacing: 8) {
             ForEach(videos) { video in
+                #if os(macOS)
+                Button {
+                    selectShort(video, from: videos)
+                } label: {
+                    VideoCardView(video: video)
+                        .aspectRatio(9 / 16, contentMode: .fit)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("video.card.\(video.id)")
+                #else
                 VideoCardView(video: video)
                     .aspectRatio(9 / 16, contentMode: .fit)
                     .onTapGesture { selectShort(video, from: videos) }
+                #endif
             }
         }
         .padding(.horizontal)
@@ -246,9 +273,32 @@ public struct ChannelView: View {
     }
 
     private func selectShort(_ video: Video, from videos: [Video]) {
+        #if os(macOS)
+        openChannelVideoOnMac(video, from: videos)
+        #else
         let idx = videos.firstIndex(where: { $0.id == video.id }) ?? 0
         shortsPresentation = ShortsPresentation(videos: videos, startIndex: idx)
+        #endif
     }
+
+    #if os(macOS)
+    private func openChannelVideoOnMac(_ video: Video, from list: [Video] = []) {
+        let coordinator = macPlayerCoordinator ?? MacPlayerCoordinator.shared
+        let queueSource = list.isEmpty ? filteredVideos : list
+        coordinator.open(
+            video: video,
+            api: api,
+            settings: store.settings,
+            authToken: auth.accessToken,
+            sapisid: auth.sapisid
+        )
+        Task {
+            await CurrentQueueStore.shared.replaceAll(with: queueSource)
+            coordinator.refreshQueueSnapshot()
+        }
+        dismiss()
+    }
+    #endif
 
     private func toggleSponsorBlockExclusion(for channel: Channel) {
         if store.settings.sponsorBlockExcludedChannels[channel.id] != nil {
@@ -260,13 +310,12 @@ public struct ChannelView: View {
 
     private func channelHeader(_ channel: Channel) -> some View {
         HStack(spacing: 16) {
-            AsyncImage(url: channel.thumbnailURL) { img in
-                img.resizable().scaledToFill()
-            } placeholder: {
-                Circle().fill(Color.secondary.opacity(0.3))
-            }
-            .frame(width: 72, height: 72)
-            .clipShape(Circle())
+            ChannelAvatarView(
+                channelId: channel.id,
+                channelTitle: channel.title,
+                avatarURL: channel.thumbnailURL,
+                size: 72
+            )
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(channel.title)

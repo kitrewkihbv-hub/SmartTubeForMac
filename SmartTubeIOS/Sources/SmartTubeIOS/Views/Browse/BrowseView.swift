@@ -18,6 +18,8 @@ public struct BrowseView: View {
     @State private var showError = false
     #if os(iOS)
     @Environment(PlayerRouter.self) private var playerRouter
+    #elseif os(macOS)
+    @Environment(MacPlayerCoordinator.self) private var macPlayerCoordinator: MacPlayerCoordinator?
     #endif
 
     public init() {}
@@ -41,10 +43,20 @@ public struct BrowseView: View {
         }
         #endif
         .navigationDestination(item: $selectedPlaylist) { stub in
+            #if os(macOS)
             PlaylistView(playlistId: stub.id, playlistTitle: stub.title, api: api)
+                .environment(macPlayerCoordinator ?? MacPlayerCoordinator.shared)
+            #else
+            PlaylistView(playlistId: stub.id, playlistTitle: stub.title, api: api)
+            #endif
         }
         .navigationDestination(item: $channelDestination) { dest in
+            #if os(macOS)
             ChannelView(channelId: dest.channelId)
+                .environment(macPlayerCoordinator ?? MacPlayerCoordinator.shared)
+            #else
+            ChannelView(channelId: dest.channelId)
+            #endif
         }
         .onReceive(NotificationCenter.default.publisher(for: .openChannel)) { note in
             guard let channelId = note.userInfo?["channelId"] as? String, !channelId.isEmpty else { return }
@@ -110,12 +122,30 @@ public struct BrowseView: View {
         if vm.currentSection.type == .playlists {
             selectedPlaylist = video
         } else if video.isShort {
+            #if os(macOS)
+            (macPlayerCoordinator ?? MacPlayerCoordinator.shared).open(
+                video: video,
+                api: api,
+                settings: settings.settings,
+                authToken: auth.accessToken,
+                sapisid: auth.sapisid
+            )
+            #else
             let shorts = groupVideos.filter { $0.isShort }
             let idx = shorts.firstIndex(where: { $0.id == video.id }) ?? 0
             shortsPresentation = ShortsPresentation(videos: shorts, startIndex: idx)
+            #endif
         } else {
             #if os(iOS)
             playerRouter.open(video: video, api: api)
+            #elseif os(macOS)
+            (macPlayerCoordinator ?? MacPlayerCoordinator.shared).open(
+                video: video,
+                api: api,
+                settings: settings.settings,
+                authToken: auth.accessToken,
+                sapisid: auth.sapisid
+            )
             #else
             selectedVideo = video
             #endif
@@ -220,6 +250,17 @@ struct VideoGridSection: View {
                         .onAppear {
                             if video.id == videos.last?.id { loadMore?() }
                         }
+                    #elseif os(macOS)
+                    VideoCardView(video: video, compact: true)
+                        .padding(.horizontal)
+                        .padding(.vertical, 6)
+                        .contentShape(Rectangle())
+                    .onTapGesture { onSelect(video) }
+                    .accessibilityIdentifier("video.card.\(video.id)")
+                    .accessibilityValue(video.isShort ? "short" : "")
+                    .onAppear {
+                        if video.id == videos.last?.id { loadMore?() }
+                    }
                     #else
 
                     VideoCardView(video: video, compact: true)
@@ -276,6 +317,16 @@ struct VideoGridSection: View {
                 columns: videoGridColumns(store.settings, landscape: isLandscapeLayout), spacing: videoGridRowSpacing
             ) {
                 ForEach(videos) { video in
+                    #if os(macOS)
+                    VideoCardView(video: video, compact: false)
+                        .contentShape(Rectangle())
+                    .onTapGesture { onSelect(video) }
+                    .accessibilityIdentifier("video.card.\(video.id)")
+                    .accessibilityValue(video.isShort ? "short" : "")
+                    .onAppear {
+                        if video.id == videos.last?.id { loadMore?() }
+                    }
+                    #else
                     VideoCardView(video: video, compact: false)
                         .accessibilityIdentifier("video.card.\(video.id)")
                         .accessibilityValue(video.isShort ? "short" : "")
@@ -283,6 +334,7 @@ struct VideoGridSection: View {
                         .onAppear {
                             if video.id == videos.last?.id { loadMore?() }
                         }
+                    #endif
                 }
             }
             // Column count now follows isLandscapeLayout (set by a later layout pass than the
@@ -317,6 +369,12 @@ struct VideoRowSection: View {
                     VideoCardView(video: video, compact: false, onSelect: { onSelect(video) })
                         .frame(width: 360)
                         .accessibilityIdentifier("video.card.\(video.id)")
+                    #elseif os(macOS)
+                    VideoCardView(video: video, compact: false)
+                        .frame(width: 240)
+                        .contentShape(Rectangle())
+                    .onTapGesture { onSelect(video) }
+                    .accessibilityIdentifier("video.card.\(video.id)")
                     #else
                     VideoCardView(video: video, compact: false)
                         .frame(width: 220)

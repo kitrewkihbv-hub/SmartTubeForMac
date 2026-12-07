@@ -6,6 +6,8 @@ import os
 #if os(iOS)
 import UIKit
 import AVFoundation
+#elseif os(macOS)
+import AppKit
 #endif
 
 private let tosViewLog = Logger(subsystem: "com.void.smarttube.app", category: "TOSPlayer")
@@ -974,15 +976,150 @@ public struct TOSPlayerView: View {
 /// so SwiftUI can host it. The view model owns the WKWebView instance;
 /// this representable just displays it.
 #if os(macOS)
-private struct YouTubeWebPlayerView: NSViewRepresentable {
-    let webView: WKWebView
+final class WebPlayerHostNSView: NSView {
+    weak var hostedWebView: WKWebView?
+    private(set) var relinquished = false
+    var onWindowReady: (() -> Void)?
+    private var lastDispatchedSize: CGSize = .zero
 
-    func makeNSView(context: Context) -> WKWebView {
-        webView.autoresizingMask = [.width, .height]
-        return webView
+    override var isOpaque: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        clipsToBounds = true
     }
 
-    func updateNSView(_ nsView: WKWebView, context: Context) {}
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        clipsToBounds = true
+    }
+
+    func claim(_ webView: WKWebView) {
+        guard !relinquished else { return }
+        clipsToBounds = true
+        layer?.masksToBounds = true
+        hostedWebView = webView
+        for sub in subviews where sub !== webView {
+            sub.removeFromSuperview()
+        }
+        if webView.superview !== self {
+            // A SwiftUI layout transition can keep the outgoing host alive for
+            // another runloop. Revoke its ownership before transplanting so its
+            // delayed window callbacks cannot steal the player back.
+            if let previous = webView.superview as? WebPlayerHostNSView {
+                previous.relinquished = true
+                previous.hostedWebView = nil
+                previous.onWindowReady = nil
+            }
+            webView.removeFromSuperview()
+            webView.translatesAutoresizingMaskIntoConstraints = true
+            webView.autoresizingMask = [.width, .height]
+            webView.frame = CGRect(
+                origin: .zero,
+                size: CGSize(width: max(bounds.width, 1), height: max(bounds.height, 1))
+            )
+            addSubview(webView)
+        }
+        syncWebViewGeometry(forceJSResize: true)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil {
+            if let webView = hostedWebView {
+                claim(webView)
+            }
+            if let callback = onWindowReady {
+                Task { @MainActor in
+                    callback()
+                }
+            }
+            // Re-verify ownership on the next runloop tick in case an outgoing
+            // SwiftUI branch ran a late teardown pass during view transition.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.window != nil, let webView = self.hostedWebView else { return }
+                if webView.superview !== self {
+                    self.claim(webView)
+                } else {
+                    self.syncWebViewGeometry(forceJSResize: true)
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+                guard let self, self.window != nil, let webView = self.hostedWebView else { return }
+                if webView.superview !== self {
+                    self.claim(webView)
+                } else {
+                    self.syncWebViewGeometry(forceJSResize: true)
+                }
+            }
+        }
+        // Do not detach on window=nil: SwiftUI may temporarily detach this
+        // host while changing layouts. The next live host claims the player.
+    }
+
+    override func layout() {
+        super.layout()
+        syncWebViewGeometry(forceJSResize: false)
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        syncWebViewGeometry(forceJSResize: false)
+    }
+
+    private func syncWebViewGeometry(forceJSResize: Bool) {
+        guard let webView = hostedWebView, webView.superview === self else { return }
+        let targetBounds = bounds
+        guard targetBounds.width > 1, targetBounds.height > 1 else { return }
+        if webView.frame != targetBounds {
+            webView.frame = targetBounds
+        }
+        webView.needsLayout = true
+        webView.needsDisplay = true
+        if forceJSResize || lastDispatchedSize != targetBounds.size {
+            lastDispatchedSize = targetBounds.size
+            webView.evaluateJavaScript("window.dispatchEvent(new Event('resize'));", completionHandler: nil)
+        }
+    }
+}
+
+struct YouTubeWebPlayerView: NSViewRepresentable {
+    let webView: WKWebView
+    var reattachToken: Int = 0
+    var onWindowReady: (() -> Void)? = nil
+
+    func makeNSView(context: Context) -> WebPlayerHostNSView {
+        let container = WebPlayerHostNSView()
+        container.wantsLayer = true
+        container.layer?.isOpaque = true
+        container.layer?.backgroundColor = NSColor.black.cgColor
+        container.hostedWebView = webView
+        container.onWindowReady = onWindowReady
+        if webView.superview == nil || webView.window == nil {
+            container.claim(webView)
+        }
+        return container
+    }
+
+    func updateNSView(_ nsView: WebPlayerHostNSView, context: Context) {
+        guard !nsView.relinquished else { return }
+        _ = reattachToken
+        nsView.hostedWebView = webView
+        nsView.onWindowReady = onWindowReady
+        // Only claim the shared WKWebView if this host is actually mounted in a live window!
+        // This prevents an unmounting SwiftUI branch from stealing the WKWebView away from PiP or Fullscreen.
+        guard nsView.window != nil else { return }
+        if webView.superview !== nsView {
+            nsView.claim(webView)
+            if let callback = onWindowReady {
+                Task { @MainActor in
+                    callback()
+                }
+            }
+        } else {
+            nsView.needsLayout = true
+        }
+    }
 }
 #else
 /// Hosts the WKWebView inside a container with Auto Layout constraints, mirroring

@@ -74,34 +74,12 @@ private struct ChannelListRow: View {
         .padding(.vertical, 12)
     }
 
-    @ViewBuilder
     private var avatar: some View {
-        if let url = channel.thumbnailURL {
-            AsyncImage(url: url) { phase in
-                switch phase {
-                case .success(let img):
-                    img.resizable()
-                        .aspectRatio(contentMode: .fill)
-                        .frame(width: 48, height: 48)
-                        .clipShape(Circle())
-                default:
-                    avatarPlaceholder
-                }
-            }
-            .frame(width: 48, height: 48)
-        } else {
-            avatarPlaceholder
-        }
-    }
-
-    private var avatarPlaceholder: some View {
-        Circle()
-            .fill(Color.secondary.opacity(0.2))
-            .frame(width: 48, height: 48)
-            .overlay(
-                Image(systemName: AppSymbol.personCircle)
-                    .font(.title3)
-                    .foregroundStyle(.secondary)
-            )
+        ChannelAvatarView(
+            channelId: channel.id,
+            channelTitle: channel.title,
+            avatarURL: channel.thumbnailURL,
+            size: 48
+        )
     }
 }

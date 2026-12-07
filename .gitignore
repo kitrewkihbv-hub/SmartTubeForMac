@@ -83,3 +83,34 @@ tmp/
 fabric.properties
 *BAK.java
 hs_err_pid*.log
+
+# Local environment variants (keep sanitized templates shareable)
+.env
+.env.*
+!.env.example
+!.env.sample
+
+# Private keys, signing material, and local credential stores
+*.pem
+*.key
+*.pfx
+*.keystore
+*.jks
+*.keychain
+*.keychain-db
+.netrc
+.git-credentials
+credentials.json
+service-account*.json
+id_rsa
+id_ed25519
+
+# Browser sessions, account exports, and captured network traffic
+cookies.txt
+cookies.json
+*.cookies
+*.binarycookies
+*.har
+*.sqlite
+*.sqlite3
+*.db

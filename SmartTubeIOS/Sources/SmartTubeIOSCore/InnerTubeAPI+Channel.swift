@@ -178,8 +178,9 @@ extension InnerTubeAPI {
         // avatar: c4TabbedHeaderRenderer uses avatar.thumbnails, pageHeaderRenderer uses banner or content avatar
         let thumbURL: URL? = {
             // c4TabbedHeaderRenderer path
-            if let url = ((header?["avatar"] as? [String: Any])?["thumbnails"] as? [[String: Any]])?
-                .last.flatMap({ $0["url"] as? String }).flatMap({ URL(string: $0) })
+            if let urlStr = ((header?["avatar"] as? [String: Any])?["thumbnails"] as? [[String: Any]])?
+                .last?["url"] as? String,
+                let url = ChannelAvatarStore.normalizeURL(urlStr)
             {
                 return url
             }
@@ -188,16 +189,18 @@ extension InnerTubeAPI {
                 let sources =
                     ((((hvm["image"] as? [String: Any])?["decoratedAvatarViewModel"] as? [String: Any])?["avatar"]
                     as? [String: Any])?["avatarViewModel"] as? [String: Any])?["image"] as? [String: Any],
-                let urlStr = (sources["sources"] as? [[String: Any]])?.last?["url"] as? String
+                let urlStr = (sources["sources"] as? [[String: Any]])?.last?["url"] as? String,
+                let url = ChannelAvatarStore.normalizeURL(urlStr)
             {
-                return URL(string: urlStr)
+                return url
             }
             // metadata fallback: json.metadata.channelMetadataRenderer.avatar.thumbnails
             if let urlStr =
                 (((json["metadata"] as? [String: Any])?["channelMetadataRenderer"] as? [String: Any])?["avatar"]
-                as? [String: Any]).flatMap({ ($0["thumbnails"] as? [[String: Any]])?.last?["url"] as? String })
+                as? [String: Any]).flatMap({ ($0["thumbnails"] as? [[String: Any]])?.last?["url"] as? String }),
+                let url = ChannelAvatarStore.normalizeURL(urlStr)
             {
-                return URL(string: urlStr)
+                return url
             }
             return nil
         }()
@@ -279,13 +282,13 @@ extension InnerTubeAPI {
                     let thumbURL: URL? = {
                         // Standard path
                         if let url = ((entry["thumbnail"] as? [String: Any])?["thumbnails"] as? [[String: Any]])?
-                            .last.flatMap({ $0["url"] as? String }).flatMap({ URL(string: $0) })
+                            .last.flatMap({ $0["url"] as? String }).flatMap({ ChannelAvatarStore.normalizeURL($0) })
                         {
                             return url
                         }
                         // thumbnailDetails path
                         if let url = ((entry["thumbnailDetails"] as? [String: Any])?["thumbnails"] as? [[String: Any]])?
-                            .last.flatMap({ $0["url"] as? String }).flatMap({ URL(string: $0) })
+                            .last.flatMap({ $0["url"] as? String }).flatMap({ ChannelAvatarStore.normalizeURL($0) })
                         {
                             return url
                         }
@@ -293,7 +296,7 @@ extension InnerTubeAPI {
                         if let iconDict = entry["icon"] as? [String: Any],
                             let thumbs = iconDict["thumbnails"] as? [[String: Any]],
                             let urlStr = thumbs.last?["url"] as? String,
-                            let url = URL(string: urlStr)
+                            let url = ChannelAvatarStore.normalizeURL(urlStr)
                         {
                             return url
                         }
@@ -330,6 +333,27 @@ extension InnerTubeAPI {
     //
     // Handles channelRenderer, gridChannelRenderer, compactChannelRenderer, and
     // TVHTML5 tileRenderer with TILE_CONTENT_TYPE_CHANNEL.
+    public func searchChannels(query: String) async throws -> [Channel] {
+        var body = makeBody(client: webClientContext)
+        body["query"] = query
+        body["params"] = "EgIQAg%3D%3D"
+        let data = try await post(endpoint: "search", body: body)
+        return parseChannelRenderers(from: data).sorted {
+            let lhs = Self.subscriberPopularity($0.subscriberCount)
+            let rhs = Self.subscriberPopularity($1.subscriberCount)
+            return lhs == rhs ? $0.title.localizedStandardCompare($1.title) == .orderedAscending : lhs > rhs
+        }
+    }
+
+    /// YouTube supplies abbreviated, localized display counts, not exact totals.
+    static func subscriberPopularity(_ text: String?) -> Double {
+        guard let text else { return 0 }
+        let token = text.uppercased().split(separator: " ").first.map(String.init) ?? ""
+        let number = Double(token.filter { $0.isNumber || $0 == "." }) ?? 0
+        let multiplier: Double = token.contains("B") ? 1_000_000_000 : token.contains("M") ? 1_000_000 : token.contains("K") ? 1_000 : 1
+        return number * multiplier
+    }
+
     private func parseChannelRenderers(from json: [String: Any]) -> [Channel] {
         var channels: [Channel] = []
         var seen = Set<String>()
@@ -357,7 +381,7 @@ extension InnerTubeAPI {
                 as? [String: Any]
             let secondaryThumb = (ctsr?["thumbnail"] as? [String: Any])?["thumbnails"] as? [[String: Any]]
             let thumbSources: [[String: Any]]? = primaryThumb ?? secondaryThumb
-            let thumbURL = thumbSources?.last.flatMap { $0["url"] as? String }.flatMap { URL(string: $0) }
+            let thumbURL = thumbSources?.last.flatMap { $0["url"] as? String }.flatMap { ChannelAvatarStore.normalizeURL($0) }
 
             let subscriberCount =
                 (renderer["subscriberCountText"] as? [String: Any])
@@ -384,7 +408,7 @@ extension InnerTubeAPI {
             let title = (tileMetadata?["title"] as? [String: Any]).flatMap { extractText($0) } ?? ""
             let tileHeader = (tile["header"] as? [String: Any])?["tileHeaderRenderer"] as? [String: Any]
             let thumbURL = ((tileHeader?["thumbnail"] as? [String: Any])?["thumbnails"] as? [[String: Any]])?
-                .last.flatMap { $0["url"] as? String }.flatMap { URL(string: $0) }
+                .last.flatMap { $0["url"] as? String }.flatMap { ChannelAvatarStore.normalizeURL($0) }
             return Channel(id: channelId, title: title, thumbnailURL: thumbURL)
         }
 

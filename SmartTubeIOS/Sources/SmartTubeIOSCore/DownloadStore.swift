@@ -85,6 +85,41 @@ public final class DownloadStore {
 
     // MARK: - Public API
 
+    /// On-disk folder holding all downloaded MP4s and `manifest.json`.
+    public var downloadsFolderURL: URL {
+        try? FileManager.default.createDirectory(at: downloadsDirectory, withIntermediateDirectories: true)
+        return downloadsDirectory
+    }
+
+    /// Returns `true` if `videoId` is downloaded and its local MP4 file still exists on disk.
+    public func isDownloaded(_ videoId: String) -> Bool {
+        existingFileURL(for: videoId) != nil
+    }
+
+    /// Returns the stored `DownloadedVideo` record if its MP4 file exists on disk.
+    public func existingEntry(for videoId: String) -> DownloadedVideo? {
+        guard let entry = entries.first(where: { $0.videoId == videoId }) else { return nil }
+        guard FileManager.default.fileExists(atPath: entry.fileURL.path) else { return nil }
+        return entry
+    }
+
+    /// Returns the local MP4 `URL` for `videoId` if downloaded and present on disk.
+    public func existingFileURL(for videoId: String) -> URL? {
+        existingEntry(for: videoId)?.fileURL
+    }
+
+    /// Total bytes occupied on disk by all currently downloaded MP4s.
+    public var totalDiskBytes: Int64 {
+        let fm = FileManager.default
+        return entries.reduce(into: Int64(0)) { sum, entry in
+            if let attrs = try? fm.attributesOfItem(atPath: entry.fileURL.path),
+                let size = attrs[.size] as? Int64
+            {
+                sum += size
+            }
+        }
+    }
+
     /// The on-disk destination for a downloaded video.
     /// Percent-encodes the `videoId` to guarantee a 1-to-1 mapping between any
     /// video ID and its filename — avoids the theoretical collision that could
@@ -109,6 +144,15 @@ public final class DownloadStore {
             try? FileManager.default.removeItem(at: entry.fileURL)
         }
         entries.removeAll { $0.videoId == videoId }
+        saveManifest()
+    }
+
+    /// Deletes all downloaded MP4 files and clears the manifest.
+    public func removeAll() {
+        for entry in entries {
+            try? FileManager.default.removeItem(at: entry.fileURL)
+        }
+        entries.removeAll()
         saveManifest()
     }
 

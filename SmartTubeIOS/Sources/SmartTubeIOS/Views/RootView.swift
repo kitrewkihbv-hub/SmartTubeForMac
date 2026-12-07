@@ -17,7 +17,8 @@ public struct RootView: View {
     /// Shared download service — observed here so the completion alert is shown
     /// at a stable level unaffected by context menu dismiss animations on cards.
     #if ENABLE_DOWNLOADS
-    @Environment(VideoDownloadService.self) private var cardDownloadService
+    @Environment(VideoDownloadService.self) private var envCardDownloadService: VideoDownloadService?
+    private var cardDownloadService: VideoDownloadService { envCardDownloadService ?? .shared }
     #endif
     @State private var cardDownloadAlertItem: DownloadAlertItem?
     @State private var isLandscapeLayout = false
@@ -44,17 +45,22 @@ public struct RootView: View {
         }
         .environment(\.isLandscapeLayout, isLandscapeLayout)
         .onGeometryChange(for: Bool.self) { $0.size.width > $0.size.height } action: { isLandscapeLayout = $0 }
-        .tint(store.settings.accentColor.color)
+        .tint(store.settings.effectiveTintColor)
         .preferredColorScheme(store.settings.themeName.colorScheme)
         #if !os(tvOS) && ENABLE_DOWNLOADS
         .onChange(of: cardDownloadService.state) { _, newState in
             switch newState {
             case .done:
+                #if os(macOS)
+                // Silent reset on macOS — Watch Page pill & Sidebar Downloads badge update live!
+                cardDownloadService.reset()
+                #else
                 cardDownloadAlertItem = DownloadAlertItem(
                     title: String(localized: "Saved to Gallery", bundle: .module),
                     message: String(localized: "Video has been saved to your Photos library.", bundle: .module)
                 )
                 cardDownloadService.reset()
+                #endif
             case .failed(let reason):
                 cardDownloadAlertItem = DownloadAlertItem(
                     title: String(localized: "Download Failed", bundle: .module),
@@ -378,92 +384,483 @@ struct MainTVTabView: View {
 
 // MARK: - MainSidebarView  (macOS)
 
+#if os(macOS)
+import AppKit
+
 struct MainSidebarView: View {
     @Environment(AuthService.self) private var auth
     @Environment(BrowseViewModel.self) private var browseVM
     @Environment(SettingsStore.self) private var store
     @Environment(\.innerTubeAPI) private var api
-    @State private var searchVM = SearchViewModel()
+    @Environment(\.colorScheme) private var colorScheme
+    #if ENABLE_DOWNLOADS
+    @Environment(VideoDownloadService.self) private var envDownloadService: VideoDownloadService?
+    private var downloadService: VideoDownloadService { envDownloadService ?? .shared }
+    #endif
 
-    @State private var selectedSection: AppSection? = .home
-    /// Set when the IFrame player hits a fatal embed error on the current video so we
-    /// drop through to the standard PlayerView for that video only. Cleared when the
-    /// video changes.
-    @State private var tosPlayerFallbackVideoId: String? = nil
+    @State private var searchVM = SearchViewModel()
+    @State private var playerCoordinator = MacPlayerCoordinator.shared
+    @State private var selectedDestination: MacSidebarDestination = .home
+    @State private var columnVisibility: NavigationSplitViewVisibility = .all
+    @State private var savedColumnVisibility: NavigationSplitViewVisibility = .all
+    @State private var showSidebarAccountPopover = false
+    @State private var miniPlayerDragDelta: CGSize = .zero
+
+    private static let browseItems: [MacSidebarDestination] = [
+        .home, .subscriptions, .library, .downloads, .search,
+    ]
+
+    private var sidebarSelectionBinding: Binding<MacSidebarDestination?> {
+        Binding(
+            get: {
+                playerCoordinator.presentation == .watchPage ? nil : selectedDestination
+            },
+            set: { newValue in
+                guard let newValue else { return }
+                selectSidebarDestination(newValue)
+            }
+        )
+    }
 
     var body: some View {
-        @Bindable var browseVM = browseVM
-        ZStack {
-            NavigationSplitView {
-                List(AppSection.allCases, selection: $selectedSection) { section in
-                    Label(section.rawValue, systemImage: section.icon)
-                        .tag(section)
-                }
-                .navigationTitle("SmartTube")
-                if auth.isSignedIn {
-                    Divider()
-                    HStack {
-                        AsyncImage(url: auth.accountAvatarURL) { img in
-                            img.resizable()
-                        } placeholder: {
-                            Color.gray
-                        }
-                        .frame(width: 28, height: 28)
-                        .clipShape(Circle())
-                        Text(auth.accountName ?? "Account")
-                            .font(.subheadline)
+        appObservers(
+            playerSyncObservers(
+                windowObservers(
+                    NavigationSplitView(columnVisibility: $columnVisibility) {
+                        modernSidebar
+                            .navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 256)
+                    } detail: {
+                        detailColumn
                     }
-                    .padding(.horizontal)
-                    .padding(.bottom, 8)
-                }
-            } detail: {
-                NavigationStack { (selectedSection ?? .home).destination(api: api) }
+                )
+            )
+        )
+    }
+
+    // The modifier chain is split the same way: three small layers instead of one expression.
+
+    private func windowObservers(_ root: some View) -> some View {
+        root
+            .navigationTitle(store.settings.customHeaderTitle)
+            .onChange(of: store.settings.customHeaderTitle, initial: true) { _, newTitle in
+                Task { @MainActor in applyWindowTitle(newTitle) }
             }
+            .onChange(of: store.settings.macAppIconPreset, initial: true) { _, _ in
+                MacAppIconManager.shared.apply(settings: store.settings)
+            }
+            .onChange(of: store.settings.customAppIconMaskSquircle) { _, _ in
+                MacAppIconManager.shared.apply(settings: store.settings)
+            }
+            .onChange(of: store.settings.customAccentHex) { _, _ in
+                if store.settings.macAppIconPreset == .accentMatched {
+                    MacAppIconManager.shared.apply(settings: store.settings)
+                }
+            }
+            .onChange(of: store.settings.accentColor) { _, _ in
+                if store.settings.macAppIconPreset == .accentMatched {
+                    MacAppIconManager.shared.apply(settings: store.settings)
+                }
+            }
+            .onChange(of: store.settings.useCustomAccentColor) { _, _ in
+                if store.settings.macAppIconPreset == .accentMatched {
+                    MacAppIconManager.shared.apply(settings: store.settings)
+                }
+            }
+            .onChange(of: playerCoordinator.isFullWindowCinema) { _, active in
+                if active {
+                    savedColumnVisibility = columnVisibility
+                    columnVisibility = .detailOnly
+                } else {
+                    columnVisibility = savedColumnVisibility
+                }
+            }
+    }
+
+    private func playerSyncObservers(_ root: some View) -> some View {
+        root
+            .onChange(of: store.settings.useTOSPlayerOnMac) { _, _ in
+                playerCoordinator.syncSettings(store.settings)
+            }
+            .onChange(of: store.settings.videoGravityMode) { _, _ in
+                playerCoordinator.syncSettings(store.settings)
+            }
+            .onChange(of: store.settings.macPiPMode) { _, _ in
+                playerCoordinator.syncSettings(store.settings)
+            }
+            .onChange(of: store.settings.preventDisplaySleepDuringPlayback) { _, _ in
+                playerCoordinator.syncSettings(store.settings)
+            }
+    }
+
+    private func appObservers(_ root: some View) -> some View {
+        root
             .environment(searchVM)
+            .environment(playerCoordinator)
+            #if ENABLE_DOWNLOADS
+            .environment(DownloadStore.shared)
+            .onAppear {
+                let dlService = downloadService
+                playerCoordinator.onDownloadRequested = { video in
+                    dlService.download(video: video)
+                }
+            }
+            #endif
+            .onChange(of: browseVM.deepLinkedVideo) { _, video in
+                guard let video else { return }
+                playerCoordinator.open(
+                    video: video,
+                    api: api,
+                    settings: store.settings,
+                    authToken: auth.accessToken,
+                    sapisid: auth.sapisid
+                )
+                browseVM.deepLinkedVideo = nil
+            }
             .onReceive(NotificationCenter.default.publisher(for: .activeChannelDidChange)) { _ in
-                selectedSection = .home
+                selectSidebarDestination(.home)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .navigateToSearch)) { _ in
+                selectSidebarDestination(.search)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .smartTubeOpenSearch)) { note in
+                guard let query = note.userInfo?["query"] as? String else { return }
+                searchVM.query = query
+                selectSidebarDestination(.search)
+                searchVM.search()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .smartTubeOpenSection)) { note in
+                guard let raw = note.userInfo?["section"] as? String else { return }
+                if raw == BrowseSection.SectionType.subscriptions.rawValue {
+                    selectSidebarDestination(.subscriptions)
+                } else {
+                    selectSidebarDestination(.home)
+                }
+            }
+    }
+
+    @MainActor
+    private func applyWindowTitle(_ title: String) {
+        for win in NSApplication.shared.windows where win.canBecomeMain {
+            win.title = title
+        }
+    }
+
+    // `body` is split into separate properties: as one expression the type checker gave up
+    // ("unable to type-check this expression in reasonable time") once the background grew
+    // a third branch.
+
+    private var detailColumn: some View {
+        VStack(spacing: 0) {
+            if !playerCoordinator.isFullWindowCinema {
+                MacTopSearchBarView(
+                    searchVM: searchVM,
+                    coordinator: playerCoordinator,
+                    selectedDestination: Binding(
+                        get: { selectedDestination },
+                        set: { selectSidebarDestination($0) }
+                    )
+                )
             }
 
-            // Full-window player overlay — avoids macOS sheet coordinate issues that
-            // prevent XCUITest click events from reaching controls inside a popover window.
-            if let video = browseVM.deepLinkedVideo {
-                #if os(macOS)
-                let shouldUseTOS =
-                    store.settings.useTOSPlayerOnMac
-                    && tosPlayerFallbackVideoId != video.id
-                if shouldUseTOS {
-                    // TOS-compliant IFrame player experiment (macOS only, opt-in).
-                    // Falls back to the standard PlayerView on embedding-disabled videos.
-                    TOSPlayerView(video: video, api: api) {
-                        // Mark this video ID so the guard above drops to PlayerView.
-                        tosPlayerFallbackVideoId = video.id
+            GeometryReader { detailGeo in
+                ZStack(alignment: .bottomTrailing) {
+                    detailPage
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(pageBackground)
+
+                    if playerCoordinator.presentation == .miniPlayer {
+                        miniPlayer(in: detailGeo.size)
                     }
-                    .environment(store)
-                    .environment(auth)
-                    .environment(browseVM)
-                    .ignoresSafeArea()
-                } else {
-                    PlayerView(video: video, api: api)
-                        .environment(store)
-                        .environment(auth)
-                        .environment(browseVM)
-                        .ignoresSafeArea()
                 }
-                #else
-                PlayerView(video: video, api: api)
-                    .environment(store)
-                    .environment(auth)
-                    .environment(browseVM)
-                    .ignoresSafeArea()
-                #endif
+                // NavigationStack/ScrollView and fill-mode wallpapers must stay
+                // inside the page, never paint over the persistent search bar.
+                .frame(width: detailGeo.size.width, height: detailGeo.size.height)
+                .clipped()
             }
         }
-        // When a different video is opened, clear the per-video fallback guard so
-        // the next video gets a fresh attempt through the TOS player.
-        .onChange(of: browseVM.deepLinkedVideo?.id) { _, newId in
-            if newId != tosPlayerFallbackVideoId {
-                tosPlayerFallbackVideoId = nil
+        .ignoresSafeArea(playerCoordinator.isFullWindowCinema ? .all : [])
+    }
+
+    @ViewBuilder
+    private var detailPage: some View {
+        if playerCoordinator.presentation == .watchPage {
+            watchPageView
+        } else {
+            destinationContainer(for: selectedDestination)
+                .environment(playerCoordinator)
+        }
+    }
+
+    @ViewBuilder
+    private var pageBackground: some View {
+        if playerCoordinator.isFullWindowCinema {
+            Color.black
+        } else if store.settings.hasActiveMacBackground {
+            MacAppBackgroundView(
+                preset: store.settings.macBackgroundPreset,
+                dimming: store.settings.macBackgroundDimming,
+                blur: store.settings.macBackgroundBlur,
+                imageToken: store.settings.macBackgroundImageToken
+            )
+        } else {
+            store.settings.surfaceBackground(for: colorScheme) ?? Color.primary.opacity(0.05)
+        }
+    }
+
+    @ViewBuilder
+    private func miniPlayer(in detailSize: CGSize) -> some View {
+        if playerCoordinator.presentation == .miniPlayer {
+            let clamped = clampedMiniPlayerOffset(
+                savedX: store.settings.miniPlayerOffsetX,
+                savedY: store.settings.miniPlayerOffsetY,
+                delta: miniPlayerDragDelta,
+                in: detailSize
+            )
+            let hasMoved = abs(store.settings.miniPlayerOffsetX) > 2
+                || abs(store.settings.miniPlayerOffsetY) > 2
+            MacMiniPlayerView(
+                coordinator: playerCoordinator,
+                isCustomPositioned: hasMoved,
+                onDragChanged: { translation in
+                    miniPlayerDragDelta = translation
+                },
+                onDragEnded: { translation in
+                    let finalOffset = clampedMiniPlayerOffset(
+                        savedX: store.settings.miniPlayerOffsetX,
+                        savedY: store.settings.miniPlayerOffsetY,
+                        delta: translation,
+                        in: detailSize
+                    )
+                    store.settings.miniPlayerOffsetX = Double(finalOffset.width)
+                    store.settings.miniPlayerOffsetY = Double(finalOffset.height)
+                    miniPlayerDragDelta = .zero
+                },
+                onResetPosition: {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                        store.settings.miniPlayerOffsetX = 0
+                        store.settings.miniPlayerOffsetY = 0
+                        miniPlayerDragDelta = .zero
+                    }
+                }
+            )
+            .padding(20)
+            .offset(x: clamped.width, y: clamped.height)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+    }
+
+    // MARK: - Native macOS Sidebar with Pinned Account Footer
+
+    private var modernSidebar: some View {
+        List(selection: sidebarSelectionBinding) {
+            Section("Browse") {
+                ForEach(Self.browseItems) { item in
+                    HStack(spacing: 6) {
+                        Label(item.title, systemImage: selectedDestination == item ? item.activeIcon : item.icon)
+                        Spacer(minLength: 4)
+                        #if ENABLE_DOWNLOADS
+                        if item == .downloads {
+                            if downloadService.state.isActive {
+                                ProgressView()
+                                    .controlSize(.mini)
+                            } else if !DownloadStore.shared.entries.isEmpty {
+                                Text("\(DownloadStore.shared.entries.count)")
+                                    .font(.caption2.monospacedDigit().weight(.bold))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color.primary.opacity(0.08), in: Capsule())
+                            }
+                        }
+                        #endif
+                    }
+                    .tag(item)
+                    .accessibilityIdentifier("sidebar.\(item.rawValue)")
+                }
+            }
+
+            Section("Customize") {
+                Label(
+                    MacSidebarDestination.settings.title,
+                    systemImage: selectedDestination == .settings
+                        ? MacSidebarDestination.settings.activeIcon
+                        : MacSidebarDestination.settings.icon
+                )
+                .tag(MacSidebarDestination.settings)
+                .accessibilityIdentifier("sidebar.settings")
+            }
+
+            if playerCoordinator.currentVideo != nil {
+                Section("Now Playing") {
+                    Button {
+                        playerCoordinator.expandToWatchPage()
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: playerCoordinator.isPiPActive ? "pip.fill" : "play.tv.fill")
+                                .foregroundStyle(store.settings.resolvedAccentColor)
+                            Text(playerCoordinator.displayTitle)
+                                .font(.caption.weight(.medium))
+                                .lineLimit(1)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .listStyle(.sidebar)
+        .navigationTitle(store.settings.customHeaderTitle)
+        .safeAreaInset(edge: .bottom) {
+            sidebarAccountFooter
+        }
+    }
+
+    private func clampedMiniPlayerOffset(
+        savedX: Double,
+        savedY: Double,
+        delta: CGSize,
+        in containerSize: CGSize
+    ) -> CGSize {
+        let cardW: CGFloat = 368
+        let cardH: CGFloat = 270
+        let minX = -max(0, containerSize.width - cardW - 36)
+        let minY = -max(0, containerSize.height - cardH - 36)
+        let rawX = CGFloat(savedX) + delta.width
+        let rawY = CGFloat(savedY) + delta.height
+        return CGSize(
+            width: min(0, max(minX, rawX)),
+            height: min(0, max(minY, rawY))
+        )
+    }
+
+    private var sidebarAccountFooter: some View {
+        VStack(spacing: 8) {
+            Divider()
+            Button {
+                showSidebarAccountPopover.toggle()
+            } label: {
+                HStack(spacing: 10) {
+                    AsyncImage(url: auth.accountAvatarURL) { phase in
+                        if case .success(let img) = phase {
+                            img.resizable().scaledToFill()
+                        } else {
+                            Circle()
+                                .fill(store.settings.resolvedAccentColor.opacity(0.2))
+                                .overlay(
+                                    Image(systemName: "person.fill")
+                                        .font(.caption.weight(.bold))
+                                        .foregroundStyle(store.settings.resolvedAccentColor)
+                                )
+                        }
+                    }
+                    .frame(width: 28, height: 28)
+                    .clipShape(Circle())
+
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(
+                            auth.isSignedIn
+                                ? (auth.activeChannel?.name ?? auth.accountName ?? "Account")
+                                : "Guest Mode"
+                        )
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+
+                        Text(
+                            auth.savedAccounts.count > 1
+                                ? "\(auth.savedAccounts.count) accounts · Switch"
+                                : (auth.isSignedIn ? "Switch / Add account" : "Sign in with Google")
+                        )
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 10)
+            .padding(.bottom, 10)
+            .popover(isPresented: $showSidebarAccountPopover, arrowEdge: .trailing) {
+                AccountSwitcherPopoverView()
             }
         }
     }
+
+    private var watchPageView: some View {
+        MacWatchView(
+            coordinator: playerCoordinator,
+            onOpenChannel: { channelId in
+                playerCoordinator.minimizeOrNavigateAway(settings: store.settings)
+                selectedDestination = .home
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(80))
+                    NotificationCenter.default.post(
+                        name: .openChannel,
+                        object: nil,
+                        userInfo: ["channelId": channelId, "channelTitle": ""]
+                    )
+                }
+            },
+            onMinimizeToBrowse: {
+                playerCoordinator.minimizeOrNavigateAway(settings: store.settings)
+            }
+        )
+    }
+
+    private func selectSidebarDestination(_ destination: MacSidebarDestination) {
+        if playerCoordinator.presentation == .watchPage {
+            playerCoordinator.minimizeOrNavigateAway(settings: store.settings)
+        }
+        selectedDestination = destination
+    }
+
+    @ViewBuilder
+    private func destinationContainer(for destination: MacSidebarDestination) -> some View {
+        switch destination {
+        case .home:
+            NavigationStack {
+                HomeView(api: api, initialSectionType: .home)
+            }
+            .id(MacSidebarDestination.home)
+        case .subscriptions:
+            NavigationStack {
+                HomeView(api: api, initialSectionType: .subscriptions)
+            }
+            .id(MacSidebarDestination.subscriptions)
+        case .library:
+            NavigationStack {
+                LibraryView()
+            }
+            .id(MacSidebarDestination.library)
+        case .downloads:
+            #if ENABLE_DOWNLOADS
+            NavigationStack {
+                DownloadsView()
+                    .environment(DownloadStore.shared)
+            }
+            .id(MacSidebarDestination.downloads)
+            #else
+            NavigationStack {
+                LibraryView()
+            }
+            .id(MacSidebarDestination.downloads)
+            #endif
+        case .search:
+            NavigationStack {
+                SearchView()
+            }
+            .id(MacSidebarDestination.search)
+        case .settings:
+            SettingsView()
+                .id(MacSidebarDestination.settings)
+        }
+    }
 }
+#endif

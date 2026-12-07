@@ -296,11 +296,13 @@ struct PlayerSwipeGestureOverlay: UIViewRepresentable {
 struct PlayerNSLayerView: NSViewRepresentable {
     let player: AVPlayer?
     var videoGravity: AVLayerVideoGravity = .resizeAspect
+    var onLayerReady: ((AVPlayerLayer) -> Void)? = nil
 
     func makeNSView(context: Context) -> _PlayerNSView {
         let view = _PlayerNSView()
         view.playerLayer.player = player
         view.playerLayer.videoGravity = videoGravity
+        onLayerReady?(view.playerLayer)
         return view
     }
 

@@ -166,9 +166,24 @@ public actor TokenManager {
         }
     }
 
-    // MARK: - Static (nonisolated) Keychain helpers
+    // MARK: - Static (nonisolated) Keychain / macOS Local Vault helpers
     // Static methods are nonisolated — safe to call from actor init.
 
+    #if os(macOS)
+    private static func kcGet(service: String, key: String) -> String? {
+        guard let data = MacLocalVaultStore.getData(service: service, key: key) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    private static func kcSet(service: String, key: String, value: String?) {
+        let data = value.flatMap { $0.data(using: .utf8) }
+        MacLocalVaultStore.setData(service: service, key: key, data: data)
+    }
+
+    private static func kcDelete(service: String, key: String) {
+        MacLocalVaultStore.delete(service: service, key: key)
+    }
+    #else
     private static func kcGet(service: String, key: String) -> String? {
         let query: [CFString: Any] = [
             kSecClass: kSecClassGenericPassword,
@@ -210,4 +225,5 @@ public actor TokenManager {
         ]
         SecItemDelete(query as CFDictionary)
     }
+    #endif
 }

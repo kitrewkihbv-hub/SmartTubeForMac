@@ -144,6 +144,12 @@ final class TOSPlayerViewModel: NSObject {
     var onPlayNext: ((Video) -> Void)?
     /// Wired by TOSPlayerView to pop `TOSPlayerStateStore.history` and re-play it.
     var onPlayPrevious: (() -> Void)?
+    /// Wired on macOS to toggle native full-bleed fullscreen when the user clicks
+    /// YouTube's built-in fullscreen button, double-clicks the video, or presses `F`.
+    var onToggleFullscreen: (() -> Void)?
+    /// Reports macOS WebKit native system Picture-in-Picture (`PIP.framework`) state changes.
+    var onNativePiPStateChanged: ((Bool) -> Void)?
+    private(set) var isNativePiPActive: Bool = false
 
     // MARK: - Dependencies
 
@@ -299,6 +305,9 @@ final class TOSPlayerViewModel: NSObject {
 
         let config = WKWebViewConfiguration()
         config.mediaTypesRequiringUserActionForPlayback = []
+        #if os(macOS)
+        config.preferences.isElementFullscreenEnabled = true
+        #endif
         #if os(iOS)
         // CRITICAL on iOS: without this, YouTube's embed hijacks the native system
         // video player when the user taps play, taking control away from the WKWebView.
@@ -434,8 +443,13 @@ final class TOSPlayerViewModel: NSObject {
         // RootView.swift `--uitesting-inline-tos`), the WKWebView is visible
         // from frame 1, so we use a much smaller delay there. Production still
         // uses the cover-present, where a small delay is still needed.
+        #if os(macOS)
+        let useInlinePresentation = true
+        let delaySeconds: TimeInterval = 0.2
+        #else
         let useInlinePresentation = ProcessInfo.processInfo.arguments.contains("--uitesting-inline-tos")
         let delaySeconds: TimeInterval = useInlinePresentation ? 0.3 : 1.5
+        #endif
         tosLog.notice(
             "[vm] startIfNeededWhenWindowReady — useInlinePresentation=\(useInlinePresentation) delaySeconds=\(delaySeconds)"
         )
@@ -603,6 +617,87 @@ final class TOSPlayerViewModel: NSObject {
         )
     }
 
+    #if os(macOS)
+    /// Toggles Apple's native macOS system Picture-in-Picture (`PIP.framework`) on the
+    /// embedded HTML5 `<video>`. If WebKit requires an in-frame click gesture to enter
+    /// system PiP, mounts a sleek 1-click pill inside the iframe whose click handler
+    /// executes `webkitSetPresentationMode('picture-in-picture')` with a genuine DOM gesture.
+    func toggleMacNativePiP() {
+        let js = """
+            (function() {
+                var v = document.querySelector('video');
+                if (!v) return 'no-video';
+                var existing = document.getElementById('__st_mac_pip_pill');
+                if (existing) { existing.remove(); }
+                var inPiP = (v.webkitPresentationMode === 'picture-in-picture' || document.pictureInPictureElement === v);
+                if (inPiP) {
+                    try {
+                        if (document.pictureInPictureElement && document.exitPictureInPicture) {
+                            document.exitPictureInPicture();
+                        } else if (v.webkitSetPresentationMode) {
+                            v.webkitSetPresentationMode('inline');
+                        }
+                    } catch (e) {}
+                    return 'exited';
+                }
+                try {
+                    if (v.webkitSupportsPresentationMode && v.webkitSupportsPresentationMode('picture-in-picture')) {
+                        v.webkitSetPresentationMode('picture-in-picture');
+                        if (v.webkitPresentationMode === 'picture-in-picture') {
+                            return 'entered';
+                        }
+                    }
+                } catch (e) {}
+                var pill = document.createElement('div');
+                pill.id = '__st_mac_pip_pill';
+                pill.style.cssText = 'position:fixed;top:18px;left:50%;transform:translateX(-50%);z-index:2147483647;display:flex;align-items:center;gap:10px;padding:10px 18px;border-radius:999px;background:rgba(18,18,22,0.88);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);border:1px solid rgba(255,255,255,0.22);color:#fff;font:600 13px -apple-system,BlinkMacSystemFont,sans-serif;cursor:pointer;box-shadow:0 10px 30px rgba(0,0,0,0.55);user-select:none;';
+                pill.innerHTML = '<span>⧉ Click here to pop out macOS System PiP</span><span id="__st_mac_pip_close" style="opacity:0.65;padding-left:4px;font-weight:700;">✕</span>';
+                pill.addEventListener('click', function(ev) {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    var isClose = ev.target && ev.target.id === '__st_mac_pip_close';
+                    pill.remove();
+                    if (isClose) return;
+                    var vid = document.querySelector('video');
+                    if (!vid) return;
+                    try {
+                        if (vid.webkitSetPresentationMode) {
+                            vid.webkitSetPresentationMode('picture-in-picture');
+                        } else if (vid.requestPictureInPicture) {
+                            vid.requestPictureInPicture();
+                        }
+                    } catch (err) {}
+                }, true);
+                document.body.appendChild(pill);
+                setTimeout(function() { var p = document.getElementById('__st_mac_pip_pill'); if (p) p.remove(); }, 9000);
+                return 'needs-click';
+            })();
+            """
+        webView.evaluateJavaScript(js, in: embedFrameInfo, in: .page) { [weak self] result in
+            let status: String? = {
+                if case .success(let val) = result { return val as? String }
+                return nil
+            }()
+            guard let status else { return }
+            tosLog.notice("[macPiP] toggleMacNativePiP -> \(status, privacy: .public)")
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if status == "entered" {
+                    self.setNativePiPActive(true)
+                } else if status == "exited" {
+                    self.setNativePiPActive(false)
+                }
+            }
+        }
+    }
+    #endif
+
+    func setNativePiPActive(_ active: Bool) {
+        guard isNativePiPActive != active else { return }
+        isNativePiPActive = active
+        onNativePiPStateChanged?(active)
+    }
+
     // MARK: - Private helpers
 
     // FRAME-TARGETED EVAL (the fix for the cross-origin-iframe defect described on
@@ -634,6 +729,22 @@ final class TOSPlayerViewModel: NSObject {
     }
 
     // MARK: - Embed URL loader
+
+    private static var nativeFullscreenBridgeJS: String {
+        #if os(macOS)
+        return """
+        function nativeFullscreen() {
+            postMsg({type: 'toggleFullscreen'});
+            return Promise.resolve();
+        }
+        Element.prototype.requestFullscreen = nativeFullscreen;
+        Element.prototype.webkitRequestFullscreen = nativeFullscreen;
+        Element.prototype.webkitRequestFullScreen = nativeFullscreen;
+        """
+        #else
+        return ""
+        #endif
+    }
 
     /// Sync YouTube session cookies from `HTTPCookieStorage.shared` (where the
     /// YouTube TV device-code sign-in flow + `AuthService.fetchYouTubeWebCookies`
@@ -866,35 +977,31 @@ final class TOSPlayerViewModel: NSObject {
             // instead of loading the video. MutationObserver is used so the check runs
             // asynchronously on DOM changes, not inside the pollVideo hot-path.
             var _errorReported = false;
-            function checkErrorOverlay(node) {
-                if (_errorReported || node.nodeType !== 1) return;
-                var errEl = null;
-                if (node.classList && node.classList.contains('ytp-error')) {
-                    errEl = node;
-                } else if (node.querySelector && node.querySelector('.ytp-error')) {
-                    errEl = node.querySelector('.ytp-error');
-                } else if (node.closest) {
-                    // Content filled into an overlay that was already in the DOM (#158).
-                    errEl = node.closest('.ytp-error');
-                }
-                if (!errEl) return;
-                _errorReported = true;
-                // Let the overlay finish filling in before reading its text.
-                setTimeout(function() {
-                    var txt = (errEl.textContent || '').trim();
+            function checkErrorOverlay() {
+                if (_errorReported) return;
+                // Desktop and TV embeds use different error containers. Scan their
+                // current text, not just added elements: YouTube also updates text
+                // nodes in place, or inserts the container before its message.
+                var overlays = document.querySelectorAll(
+                    '.ytp-error, .ytp-error-content-wrap, .yt-player-error-message-renderer, ytd-player-error-message-renderer'
+                );
+                for (var i = 0; i < overlays.length; i++) {
+                    var el = overlays[i];
+                    if (!el.getClientRects().length) continue;
+                    var txt = (el.textContent || '').trim();
+                    if (!txt) continue;
+                    var botCheck = /sign\\s*in|not a bot|confirm you[’']?re/i.test(txt);
                     var m = txt.match(/Error\\s+(\\d+)/i);
-                    // -2 = sign-in / bot check (#158), handled as signInRequired natively.
-                    var code = m ? parseInt(m[1], 10) : (/sign in|not a bot/i.test(txt) ? -2 : 153);
-                    postMsg({type: 'error', code: code, text: txt.substring(0, 200)});
-                }, 300);
-            }
-            var _observer = new MutationObserver(function(mutations) {
-                for (var i = 0; i < mutations.length; i++) {
-                    var added = mutations[i].addedNodes;
-                    for (var j = 0; j < added.length; j++) { checkErrorOverlay(added[j]); }
+                    // An empty/placeholder error container is not itself an error.
+                    if (!botCheck && !m && !/unavailable|occurred|configuration error/i.test(txt)) continue;
+                    _errorReported = true;
+                    postMsg({type: 'error', code: botCheck ? -2 : (m ? parseInt(m[1], 10) : 153), text: txt.substring(0, 200)});
+                    return;
                 }
-            });
-            _observer.observe(document.documentElement, {childList: true, subtree: true});
+            }
+            var _observer = new MutationObserver(function() { checkErrorOverlay(); });
+            _observer.observe(document.documentElement, {childList: true, characterData: true, attributes: true, attributeFilter: ['class', 'style', 'hidden'], subtree: true});
+            checkErrorOverlay();
 
             function pollVideo() {
                 var video = document.querySelector('video');
@@ -998,6 +1105,15 @@ final class TOSPlayerViewModel: NSObject {
                     postMsg({type: 'pollUnmuted', t: t, retriesLeft: _bgRemutePollRetries, muted: video.muted});
                 }
 
+                var inPiP = (video.webkitPresentationMode === 'picture-in-picture' || document.pictureInPictureElement === video);
+                if (typeof window.__stPrevPiP === 'undefined') { window.__stPrevPiP = false; }
+                if (inPiP !== window.__stPrevPiP) {
+                    window.__stPrevPiP = inPiP;
+                    var leftoverPill = document.getElementById('__st_mac_pip_pill');
+                    if (inPiP && leftoverPill) { leftoverPill.remove(); }
+                    postMsg({type: 'pipState', active: inPiP});
+                }
+
                 postMsg({type: 'tick', t: t, state: s, duration: video.duration || 0});
 
                 if (s !== _prevState) {
@@ -1005,6 +1121,49 @@ final class TOSPlayerViewModel: NSObject {
                     postMsg({type: 'stateChange', state: s});
                 }
             }
+
+            // Route programmatic fullscreen requests through the same native
+            // layout path as the button; do not enter WebKit element fullscreen.
+            \(TOSPlayerViewModel.nativeFullscreenBridgeJS)
+
+            // Bridge YouTube's built-in fullscreen button, video double-click, and 'F' shortcut
+            // to native macOS edge-to-edge Fullscreen.
+            document.addEventListener('click', function(ev) {
+                var t = ev.target;
+                if (!t || !t.closest) return;
+                var fsBtn = t.closest('.ytp-fullscreen-button');
+                if (fsBtn) {
+                    ev.preventDefault();
+                    ev.stopImmediatePropagation();
+                    postMsg({type: 'toggleFullscreen'});
+                }
+            }, true);
+
+            document.addEventListener('dblclick', function(ev) {
+                var t = ev.target;
+                if (t && t.closest && (t.closest('.ytp-chrome-bottom') || t.closest('button') || t.closest('a'))) {
+                    return;
+                }
+                if (document.querySelector('video')) {
+                    ev.preventDefault();
+                    ev.stopImmediatePropagation();
+                    postMsg({type: 'toggleFullscreen'});
+                }
+            }, true);
+
+            document.addEventListener('keydown', function(ev) {
+                var tag = (ev.target && ev.target.tagName) ? ev.target.tagName.toLowerCase() : '';
+                if (tag === 'input' || tag === 'textarea' || (ev.target && ev.target.isContentEditable)) return;
+                if (!ev.metaKey && !ev.ctrlKey && !ev.altKey && (ev.key === 'f' || ev.key === 'F')) {
+                    if (document.querySelector('video')) {
+                        ev.preventDefault();
+                        ev.stopPropagation();
+                        postMsg({type: 'toggleFullscreen'});
+                    }
+                } else if (ev.key === 'Escape') {
+                    postMsg({type: 'exitFullscreen'});
+                }
+            }, true);
 
             setInterval(pollVideo, 250);
         })();

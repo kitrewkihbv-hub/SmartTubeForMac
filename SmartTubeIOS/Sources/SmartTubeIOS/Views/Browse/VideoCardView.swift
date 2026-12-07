@@ -38,15 +38,19 @@ public struct VideoCardView: View {
     @Environment(\.innerTubeAPI) private var api
     #if os(iOS)
     @Environment(PlayerRouter.self) private var playerRouter
+    #elseif os(macOS)
+    @Environment(MacPlayerCoordinator.self) private var macPlayerCoordinator: MacPlayerCoordinator?
     #endif
     @State private var localProgress: Double?
+    @State private var isOpeningChannel = false
     @State private var watchLaterAlert: DownloadAlertItem?
     @State private var playlistPickerMode: PlaylistPickerSheet.Mode?
     /// Index into `video.thumbnailFallbackURLs`. -1 = use primary `thumbnailURL`.
     @State private var thumbnailFallbackIndex: Int = -1
     #if !os(tvOS)
     #if ENABLE_DOWNLOADS
-    @Environment(VideoDownloadService.self) private var downloadService
+    @Environment(VideoDownloadService.self) private var envDownloadService: VideoDownloadService?
+    private var downloadService: VideoDownloadService { envDownloadService ?? .shared }
     #endif
     #endif
     #if os(tvOS)
@@ -104,14 +108,16 @@ public struct VideoCardView: View {
             // BotGuard.prepare() is idempotent (no-op if already ready, or coalescences with
             // an ongoing task), so all card tasks joining the same prepare() call pay ≤8 s
             // total — not per-card.
-            #if canImport(WebKit)
+            #if canImport(WebKit) && !os(macOS)
             await BotGuardWebViewRunner.shared.prepare()
             // iOS uses TOS player (WKWebView embed) by default — HLS URLs are never
             // consumed there, so pre-warming the HLS extractor is pure waste and the
             // primary source of the SlowLoad NON_FATAL (4497ms per card on scroll).
-            // Mac/tvOS still use AVPlayer and need the pre-warm.
+            // macOS uses MacGooglePlayerViewModel (direct InnerTube AndroidVR/iOS streams),
+            // so only tvOS needs the WKWebView HLS pre-warm.
             #if !os(iOS)
-            if !video.isShort
+            let shouldPreWarmHLS = true
+            if shouldPreWarmHLS && !video.isShort
                 && YouTubeWebViewHLSExtractor.activePreWarmLoops < YouTubeWebViewHLSExtractor.maxPreWarmLoops
             {
                 YouTubeWebViewHLSExtractor.activePreWarmLoops += 1
@@ -153,6 +159,51 @@ public struct VideoCardView: View {
             #endif
         }
         .contextMenu {
+            #if os(macOS)
+            let coordinator = macPlayerCoordinator ?? MacPlayerCoordinator.shared
+            Button {
+                coordinator.open(
+                    video: video,
+                    api: api,
+                    settings: store.settings,
+                    authToken: authService.accessToken,
+                    sapisid: authService.sapisid,
+                    forceBuiltIn: true
+                )
+            } label: {
+                Label("Play in SmartTube", systemImage: "play.fill")
+            }
+            if store.settings.pipEnabled {
+                Button {
+                    coordinator.open(
+                        video: video,
+                        api: api,
+                        settings: store.settings,
+                        authToken: authService.accessToken,
+                        sapisid: authService.sapisid,
+                        forceBuiltIn: true
+                    )
+                    if !coordinator.isPiPActive {
+                        coordinator.togglePiP()
+                    }
+                    coordinator.minimizeOrNavigateAway(settings: store.settings)
+                } label: {
+                    Label("Play in Picture-in-Picture", systemImage: "pip.enter")
+                }
+            }
+            Menu("Open in External Player") {
+                ForEach(
+                    AppSettings.MacExternalPlayer.allCases.filter { $0 != .builtIn },
+                    id: \.self
+                ) { target in
+                    Button {
+                        _ = MacPlayerCoordinator.openInExternalPlayer(target, videoId: video.id)
+                    } label: {
+                        Label(target.rawValue, systemImage: "arrow.up.forward.app")
+                    }
+                }
+            }
+            #endif
             #if !os(tvOS)
             if let shareURL = video.shareURL {
                 ShareLink(item: shareURL) {
@@ -309,11 +360,21 @@ public struct VideoCardView: View {
             Button {
                 downloadService.download(video: video)
             } label: {
+                #if os(macOS)
+                if DownloadStore.shared.isDownloaded(video.id) {
+                    Label("Re-Download Offline MP4", systemImage: "checkmark.circle.fill")
+                } else if downloadService.state.isActive {
+                    Label("Downloading…", systemImage: AppSymbol.download)
+                } else {
+                    Label("Download for Offline", systemImage: AppSymbol.download)
+                }
+                #else
                 if downloadService.state.isActive {
                     Label("Downloading…", systemImage: AppSymbol.download)
                 } else {
                     Label("Download to Gallery", systemImage: AppSymbol.download)
                 }
+                #endif
             }
             .disabled(downloadService.state.isActive)
             #endif
@@ -334,6 +395,49 @@ public struct VideoCardView: View {
         // survives context menu dismiss animations that would otherwise reset
         // the card-level @State. Only the button label/disabled state is read here.
         .padding(0)  // zero-effect modifier to keep the view chain well-typed
+        #endif
+    }
+
+    private func openCardChannel() {
+        guard !isOpeningChannel else { return }
+        isOpeningChannel = true
+        Task { @MainActor in
+            defer { isOpeningChannel = false }
+            do {
+                // TV/Home feeds can omit the owner link. Resolve from this
+                // video's owner metadata, never a name search (names aren't unique).
+                var channelId = video.channelId
+                if channelId?.isEmpty != false {
+                    channelId = try await api.fetchWatchDetails(videoId: video.id).channelId
+                }
+                guard let channelId, !channelId.isEmpty else {
+                    watchLaterAlert = DownloadAlertItem(title: "Channel unavailable", message: "YouTube did not return this video's channel. Please try again later.")
+                    return
+                }
+                NotificationCenter.default.post(name: .openChannel, object: nil,
+                    userInfo: ["channelId": channelId, "channelTitle": video.channelTitle])
+            } catch {
+                watchLaterAlert = DownloadAlertItem(title: "Could not open channel", message: error.localizedDescription)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func channelAvatar(size: CGFloat) -> some View {
+        #if os(macOS)
+        Button(action: openCardChannel) {
+            ChannelAvatarView(channelId: video.channelId, channelTitle: video.channelTitle,
+                avatarURL: video.channelAvatarURL, size: size)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(isOpeningChannel)
+        .accessibilityLabel("Open channel: \(video.channelTitle)")
+        .accessibilityIdentifier("video.card.channelAvatar")
+        #else
+        ChannelAvatarView(channelId: video.channelId, channelTitle: video.channelTitle,
+            avatarURL: video.channelAvatarURL, size: size)
+            .highPriorityGesture(TapGesture().onEnded { openCardChannel() })
         #endif
     }
 
@@ -421,7 +525,8 @@ public struct VideoCardView: View {
     // MARK: Grid layout (default)
 
     private var gridLayout: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let radius = store.settings.resolvedCornerRadius
+        return VStack(alignment: .leading, spacing: 8) {
             Color.clear
                 .aspectRatio(16 / 9, contentMode: .fit)
                 .overlay(thumbnailView.clipped())
@@ -430,13 +535,15 @@ public struct VideoCardView: View {
                         watchProgressBar(progress)
                     }
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .clipShape(RoundedRectangle(cornerRadius: radius))
                 .overlay(alignment: .bottomTrailing) {
                     let dur = video.formattedDuration
-                    if !dur.isEmpty { durationBadge(dur) }
+                    if !store.settings.hideDurationBadge && !dur.isEmpty { durationBadge(dur) }
                 }
                 .overlay(alignment: .bottomLeading) {
-                    if let label = uploadDateLabel { durationBadge(label) }
+                    if !store.settings.hidePublishDateInFeed, let label = uploadDateLabel {
+                        durationBadge(label)
+                    }
                 }
                 .overlay(alignment: .topLeading) {
                     if video.isLive { liveBadge }
@@ -445,30 +552,46 @@ public struct VideoCardView: View {
                     if WatchLaterMembershipStore.shared.contains(video.id) { watchLaterSavedBadge }
                 }
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(displayTitle)
-                    .font(.subheadline.weight(.medium))
-                    .lineLimit(2, reservesSpace: true)
-                    .accessibilityIdentifier("video.card.title")
-                Text(video.channelTitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .onTapGesture {
-                        guard let channelId = video.channelId, !channelId.isEmpty else { return }
-                        NotificationCenter.default.post(
-                            name: .openChannel,
-                            object: nil,
-                            userInfo: ["channelId": channelId, "channelTitle": video.channelTitle]
-                        )
-                    }
-                    .accessibilityIdentifier("video.card.channelName")
-                HStack(spacing: 4) {
-                    let vc = video.formattedViewCount
-                    if !vc.isEmpty { Text(vc) }
+            HStack(alignment: .top, spacing: 10) {
+                if !store.settings.hideChannelAvatarInFeed
+                    && (!video.channelTitle.isEmpty || video.channelAvatarURL != nil || video.channelId != nil)
+                {
+                    channelAvatar(size: 32)
+                    .padding(.top, 2)
                 }
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(displayTitle)
+                        .font(.subheadline.weight(.medium))
+                        .lineLimit(2, reservesSpace: true)
+                        .accessibilityIdentifier("video.card.title")
+                    #if os(macOS)
+                    Button(action: openCardChannel) {
+                    Text(video.channelTitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .accessibilityIdentifier("video.card.channelName")
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isOpeningChannel)
+                    #else
+                    Text(video.channelTitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .highPriorityGesture(TapGesture().onEnded { openCardChannel() })
+                        .accessibilityIdentifier("video.card.channelName")
+                    #endif
+                    if !store.settings.hideViewCountInFeed {
+                        HStack(spacing: 4) {
+                            let vc = video.formattedViewCount
+                            if !vc.isEmpty { Text(vc) }
+                        }
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                    }
+                }
             }
             .padding(.horizontal, 2)
         }
@@ -491,7 +614,13 @@ public struct VideoCardView: View {
                         watchProgressBar(progress)
                     }
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .clipShape(
+                    RoundedRectangle(
+                        cornerRadius: store.settings.resolvedCornerRadius == 0
+                            ? 0 : max(6, store.settings.resolvedCornerRadius * 0.7),
+                        style: .continuous
+                    )
+                )
                 .overlay(alignment: .bottomTrailing) {
                     let dur = video.formattedDuration
                     if !dur.isEmpty { durationBadge(dur) }
@@ -502,23 +631,36 @@ public struct VideoCardView: View {
                 .overlay(alignment: .topTrailing) {
                     if WatchLaterMembershipStore.shared.contains(video.id) { watchLaterSavedBadge }
                 }
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text(displayTitle)
                     .font(.subheadline)
                     .lineLimit(2)
                     .accessibilityIdentifier("video.card.title")
-                Text(video.channelTitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .onTapGesture {
-                        guard let channelId = video.channelId, !channelId.isEmpty else { return }
-                        NotificationCenter.default.post(
-                            name: .openChannel,
-                            object: nil,
-                            userInfo: ["channelId": channelId, "channelTitle": video.channelTitle]
-                        )
+                HStack(spacing: 6) {
+                    if !store.settings.hideChannelAvatarInFeed
+                        && (!video.channelTitle.isEmpty || video.channelAvatarURL != nil || video.channelId != nil)
+                    {
+                        channelAvatar(size: 18)
                     }
-                    .accessibilityIdentifier("video.card.channelName")
+                    #if os(macOS)
+                    Button(action: openCardChannel) {
+                    Text(video.channelTitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .accessibilityIdentifier("video.card.channelName")
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isOpeningChannel)
+                    #else
+                    Text(video.channelTitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .highPriorityGesture(TapGesture().onEnded { openCardChannel() })
+                        .accessibilityIdentifier("video.card.channelName")
+                    #endif
+                }
                 let vc = video.formattedViewCount
                 if !vc.isEmpty {
                     Text(vc)
@@ -589,10 +731,11 @@ public struct VideoCardView: View {
             .task(id: video.id) {
                 // Reset so a reused card slot always tries the primary URL for the new video.
                 thumbnailFallbackIndex = -1
-                #if canImport(WebKit)
+                #if canImport(WebKit) && !os(macOS)
                 await BotGuardWebViewRunner.shared.prepare()
                 #if !os(iOS)
-                if !video.isShort {
+                let shouldPreWarmThumbHLS = true
+                if shouldPreWarmThumbHLS && !video.isShort {
                     let videoId = video.id
                     while !Task.isCancelled {
                         await YouTubeWebViewHLSExtractor.preWarm(videoId: videoId)

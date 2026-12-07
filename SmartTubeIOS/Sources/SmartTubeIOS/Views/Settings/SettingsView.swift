@@ -30,7 +30,17 @@ public struct SettingsView: View {
             if let pinHash = store.settings.settingsPINHash, !isUnlocked {
                 SettingsPINLockView(expectedHash: pinHash) { isUnlocked = true }
             } else {
+                #if os(macOS)
+                MacSettingsSplitView(
+                    parentalControlsSheetMode: $parentalControlsSheetMode,
+                    reportSent: $reportSent
+                )
+                .sheet(item: $parentalControlsSheetMode) { mode in
+                    ParentalControlsSheet(mode: mode)
+                }
+                #else
                 settingsForm
+                #endif
             }
         }
         .onDisappear {

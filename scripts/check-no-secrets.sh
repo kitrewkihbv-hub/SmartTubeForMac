@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
+# Never prints matched credential values. --history also checks reachable Git blobs.
 set -euo pipefail
-if git ls-files | grep -E '(^|/)GoogleService-Info\.plist$|(^|/)Secrets\.xcconfig$' ; then
-  echo "ERROR: secret file is tracked" >&2; exit 1
-fi
-echo "ok: no secrets tracked"
+cd "$(git rev-parse --show-toplevel)"
+exec python3 scripts/check-no-secrets.py "$@"
