@@ -93,6 +93,19 @@ Availability differs by platform, selected engine, account, and video:
 
 Direct playback avoids YouTube's embedded advertising UI; the IFrame engine uses YouTube's own player and may show ads. SponsorBlock depends on community submissions and does not remove every sponsored segment.
 
+## Account-token storage on macOS
+
+The current source uses macOS Keychain for active-session tokens and saved accounts.
+On first access, credentials from older Base64 JSON vault files are copied to Keychain.
+The legacy file is removed only after every entry has a readable Keychain copy;
+failed migration leaves the original file in place for a later retry, and new tokens
+are never written back to that file. Keychain may prompt for access with ad-hoc-signed builds.
+If access is denied, saved accounts may appear unavailable until access is allowed.
+Deleting the live legacy file does not erase copies in backups or snapshots.
+
+This protects storage, not every use of a token: logging, browser cookies, network
+handling, and the trustworthiness of downloaded builds remain separate security concerns.
+
 ## Troubleshooting
 
 ### “Sign in to confirm you're not a bot”

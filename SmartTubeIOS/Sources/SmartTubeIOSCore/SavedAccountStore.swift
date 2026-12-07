@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Security
 
 // MARK: - SavedAccount
 
@@ -168,71 +169,132 @@ public enum SavedAccountStore {
 }
 
 #if os(macOS)
-/// Owner-only (`0700` dir / `0600` file) Application Support credential store for macOS.
-/// Avoids legacy macOS file-keychain `SecItem*` ACL password prompts on ad-hoc-signed builds
-/// while keeping tokens isolated to the signed-in macOS user account and surviving app updates.
+/// Keychain storage with one-way migration from the old Base64 JSON vault.
+/// The name is retained for TokenManager/SavedAccountStore call-site compatibility.
+/// Keychain failures never cause credentials to be written back to plaintext.
 enum MacLocalVaultStore {
     private static let lock = NSLock()
 
     static func getData(service: String, key: String) -> Data? {
         lock.lock()
         defer { lock.unlock() }
-        let dict = readServiceMap(service: service)
-        guard let base64 = dict[key] else { return nil }
-        return Data(base64Encoded: base64)
+        guard migrateLegacyService(service) else { return nil }
+        return readKeychain(service: service, key: key).data
     }
 
     static func setData(service: String, key: String, data: Data?) {
+        guard let data else {
+            delete(service: service, key: key)
+            return
+        }
         lock.lock()
         defer { lock.unlock() }
-        var dict = readServiceMap(service: service)
-        if let data {
-            dict[key] = data.base64EncodedString()
-        } else {
-            dict.removeValue(forKey: key)
-        }
-        writeServiceMap(dict, service: service)
+        // Saving the current session must not depend on migrating older entries.
+        // If migration fails, its file remains intact for a later retry.
+        _ = migrateLegacyService(service)
+        _ = writeKeychain(service: service, key: key, data: data)
     }
 
     static func delete(service: String, key: String) {
-        setData(service: service, key: key, data: nil)
+        lock.lock()
+        defer { lock.unlock() }
+        // Remove the legacy entry too, so a later migration cannot resurrect it.
+        // Do not copy remaining credentials back into a new plaintext file.
+        let url = legacyFileURL(service: service)
+        if FileManager.default.fileExists(atPath: url.path) {
+            guard migrateLegacyService(service) else { return }
+        }
+        SecItemDelete(query(service: service, key: key) as CFDictionary)
     }
 
-    private static func vaultFileURL(for service: String) -> URL {
-        let appSupport =
-            FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        let dir = appSupport.appendingPathComponent("SmartTube/Vault", isDirectory: true)
-        if !FileManager.default.fileExists(atPath: dir.path) {
-            try? FileManager.default.createDirectory(
-                at: dir,
-                withIntermediateDirectories: true,
-                attributes: [.posixPermissions: 0o700]
-            )
+    private static func query(service: String, key: String) -> [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: key,
+            kSecAttrSynchronizable as String: false,
+        ]
+    }
+
+    private static func readKeychain(service: String, key: String) -> (status: OSStatus, data: Data?) {
+        var request = query(service: service, key: key)
+        request[kSecReturnData as String] = true
+        request[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(request as CFDictionary, &result)
+        return (status, status == errSecSuccess ? result as? Data : nil)
+    }
+
+    private static func writeKeychain(service: String, key: String, data: Data) -> Bool {
+        let request = query(service: service, key: key)
+        let attributes: [String: Any] = [kSecValueData as String: data]
+        var status = SecItemUpdate(request as CFDictionary, attributes as CFDictionary)
+        if status == errSecItemNotFound {
+            var item = request
+            item[kSecValueData as String] = data
+            item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            status = SecItemAdd(item as CFDictionary, nil)
         }
+        guard status == errSecSuccess else { return false }
+        let saved = readKeychain(service: service, key: key)
+        return saved.status == errSecSuccess && saved.data == data
+    }
+
+    private static func legacyFileURL(service: String) -> URL {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         let safeName = service.map { ch -> Character in
             (ch.isLetter || ch.isNumber || ch == "." || ch == "-" || ch == "_") ? ch : "_"
         }
-        return dir.appendingPathComponent("\(String(safeName)).json")
+        return appSupport.appendingPathComponent("SmartTube/Vault", isDirectory: true)
+            .appendingPathComponent("\(String(safeName)).json")
     }
 
-    private static func readServiceMap(service: String) -> [String: String] {
-        let url = vaultFileURL(for: service)
+    private static func migrateLegacyService(_ service: String) -> Bool {
+        let url = legacyFileURL(service: service)
+        guard FileManager.default.fileExists(atPath: url.path) else { return true }
         guard let raw = try? Data(contentsOf: url),
-            let decoded = try? JSONDecoder().decode([String: String].self, from: raw)
-        else { return [:] }
-        return decoded
+            let entries = try? JSONDecoder().decode([String: String].self, from: raw)
+        else { return false }
+        return migrateEntries(entries, read: { key in
+            let result = readKeychain(service: service, key: key)
+            if result.status == errSecItemNotFound { return .missing }
+            guard result.status == errSecSuccess, let data = result.data else { return .failure }
+            return .stored(data)
+        }, write: { key, data in
+            writeKeychain(service: service, key: key, data: data)
+        }, removeLegacy: {
+            do {
+                try FileManager.default.removeItem(at: url)
+                return true
+            } catch { return false }
+        })
     }
 
-    private static func writeServiceMap(_ map: [String: String], service: String) {
-        let url = vaultFileURL(for: service)
-        if map.isEmpty {
-            try? FileManager.default.removeItem(at: url)
-            return
+    enum MigrationRead {
+        case missing
+        case stored(Data)
+        case failure
+    }
+
+    /// Dependency-injected migration policy, also exercised without a real Keychain.
+    /// Existing Keychain entries win over stale legacy values after a partial retry.
+    static func migrateEntries(
+        _ entries: [String: String],
+        read: (String) -> MigrationRead,
+        write: (String, Data) -> Bool,
+        removeLegacy: () -> Bool
+    ) -> Bool {
+        for (key, encoded) in entries {
+            guard let data = Data(base64Encoded: encoded) else { return false }
+            switch read(key) {
+            case .failure: return false
+            case .stored: continue
+            case .missing:
+                guard write(key, data), case .stored(let saved) = read(key), saved == data else { return false }
+            }
         }
-        guard let encoded = try? JSONEncoder().encode(map) else { return }
-        try? encoded.write(to: url, options: .atomic)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        // Only remove the file once every entry has a readable Keychain copy.
+        return removeLegacy()
     }
 }
 #endif

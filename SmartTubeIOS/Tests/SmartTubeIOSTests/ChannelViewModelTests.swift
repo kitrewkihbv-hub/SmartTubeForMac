@@ -156,3 +156,47 @@ struct ChannelViewModelTestsPopularity {
         #expect(InnerTubeAPI.subscriberPopularity("2B subscribers") > InnerTubeAPI.subscriberPopularity("90M subscribers"))
     }
 }
+
+#if os(macOS)
+@Suite("Keychain migration policy")
+struct ChannelViewModelTestsKeychainMigration {
+    private let token = Data("test-session".utf8)
+
+    @Test("copies and verifies every entry before deleting legacy storage")
+    func succeeds() {
+        var stored: [String: Data] = [:]
+        var removed = false
+        let entries = ["access": token.base64EncodedString(), "refresh": token.base64EncodedString()]
+        let result = MacLocalVaultStore.migrateEntries(entries, read: {
+            stored[$0].map { .stored($0) } ?? .missing
+        }, write: { stored[$0] = $1; return true }, removeLegacy: {
+            #expect(stored.count == entries.count)
+            removed = true
+            return true
+        })
+        #expect(result && removed)
+    }
+
+    @Test("write failure, denied access, corrupt data, or failed readback retain legacy file")
+    func failures() {
+        for failure in 0..<4 {
+            var removed = false
+            let entries = ["access": failure == 2 ? "not base64!" : token.base64EncodedString()]
+            let result = MacLocalVaultStore.migrateEntries(entries,
+                read: { _ in failure == 1 ? .failure : .missing },
+                write: { _, _ in failure != 0 },
+                removeLegacy: { removed = true; return true })
+            #expect(!result && !removed)
+        }
+    }
+
+    @Test("retry keeps newer Keychain values rather than overwriting them")
+    func preservesKeychain() {
+        var wrote = false
+        let result = MacLocalVaultStore.migrateEntries(["access": token.base64EncodedString()],
+            read: { _ in .stored(Data("new-session".utf8)) },
+            write: { _, _ in wrote = true; return true }, removeLegacy: { true })
+        #expect(result && !wrote)
+    }
+}
+#endif
